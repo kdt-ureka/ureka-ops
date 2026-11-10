@@ -136,6 +136,27 @@ class IncidentsTest {
     }
 
     @Test
+    fun `valid incoming request ID is retained for success and errors`() {
+        active()
+        mvc.perform(get("/api/admin/v1/incidents").header("Authorization", "Bearer ${admin()}")
+            .header("X-Request-Id", "req_001"))
+            .andExpect(status().isOk).andExpect(jsonPath("$.meta.requestId").value("req_001"))
+        mvc.perform(get("/api/admin/v1/incidents").header("X-Request-Id", "req_002"))
+            .andExpect(status().isUnauthorized).andExpect(jsonPath("$.meta.requestId").value("req_002"))
+    }
+
+    @Test
+    fun `invalid or absent request IDs are generated safely`() {
+        mvc.perform(get("/api/admin/v1/incidents").header("X-Request-Id", "bad\\r\\nInjected: value"))
+            .andExpect(status().isUnauthorized)
+            .andExpect(jsonPath("$.meta.requestId").value(org.hamcrest.Matchers.matchesPattern(
+                "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+            )))
+        mvc.perform(get("/api/admin/v1/incidents")).andExpect(status().isUnauthorized)
+            .andExpect(jsonPath("$.meta.requestId").exists())
+    }
+
+    @Test
     fun `database errors are not returned as empty incident data`() {
         val response = ApiErrors().database(DataAccessResourceFailureException("database offline"), MockHttpServletRequest())
         assertEquals(503, response.statusCode.value())

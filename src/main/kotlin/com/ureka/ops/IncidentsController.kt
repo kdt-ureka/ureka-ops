@@ -34,10 +34,13 @@ data class ErrorResponse(val error: ErrorBody, val meta: ResponseMeta)
 
 class ApiProblem(val status: HttpStatus, val code: String, override val message: String) : RuntimeException(message)
 
+private val validRequestId = Regex("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+
 fun requestId(request: HttpServletRequest): String =
-    (request.getAttribute("ureka.requestId") as? String) ?: UUID.randomUUID().toString().also {
-        request.setAttribute("ureka.requestId", it)
-    }
+    (request.getAttribute("ureka.requestId") as? String) ?: (
+        request.getHeader("X-Request-Id")?.takeIf { validRequestId.matches(it) }
+            ?: UUID.randomUUID().toString()
+    ).also { request.setAttribute("ureka.requestId", it) }
 
 @RestControllerAdvice
 class ApiErrors {
