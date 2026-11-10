@@ -1,6 +1,21 @@
 spring:
   application:
     name: ureka-ops
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/ureka}
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:}
+    hikari:
+      connection-timeout: 3000
+  flyway:
+    schemas: ops
+    create-schemas: true
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 2s
+      connect-timeout: 1s
 server:
   port: ${SERVER_PORT:8080}
   shutdown: graceful
@@ -20,3 +35,6 @@ management:
           additional-path: server:/healthz
         readiness:
           additional-path: server:/readyz
+ureka:
+  security:
+    jwt-public-key: ${JWT_PUBLIC_KEY:}

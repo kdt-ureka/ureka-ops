@@ -4,7 +4,8 @@ COPY gradlew settings.gradle.kts build.gradle.kts ./
 COPY gradle ./gradle
 RUN chmod +x gradlew
 COPY src ./src
-RUN --mount=type=cache,target=/root/.gradle,sharing=locked ./gradlew --no-daemon test bootJar
+# Integration tests need PostgreSQL; CI runs them with a database service before image build.
+RUN --mount=type=cache,target=/root/.gradle,sharing=locked ./gradlew --no-daemon bootJar
 
 FROM eclipse-temurin:21-jre-jammy AS runtime
 RUN groupadd --gid 10001 app && useradd --uid 10001 --gid app --create-home app

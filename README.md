@@ -4,17 +4,17 @@
 
 Ureka 운영·관리 서비스의 초기 실행 기반입니다.
 
-Kotlin 1.9.25 / Spring Boot 3.5.16 / Java 21 / Gradle 8.14.5를 사용합니다. JPA·Redis·Security·Flyway는 필요한 기능과 DB 계약을 구현할 때 추가합니다.
+Kotlin 1.9.25 / Spring Boot 3.5.16 / Java 21 / Gradle 8.14.5를 사용합니다. 장애 목록 조회(API-OPS-006)는 PostgreSQL/Flyway와 관리자 토큰 검증을 사용합니다. 다른 업무 API는 후속 구현입니다.
 
 ## Docker로 실행 (기본)
 
 Docker가 실행 중인 상태에서 이 저장소 폴더 안에서 실행합니다.
 
-로컬에 Java나 Gradle을 별도로 설치할 필요가 없습니다. Dockerfile이 Java 21 환경에서 테스트와 애플리케이션 빌드를 수행합니다.
+로컬에 Java나 Gradle을 별도로 설치할 필요가 없습니다. Dockerfile은 Java 21 환경에서 애플리케이션을 빌드합니다. DB 통합 테스트는 아래 테스트용 PostgreSQL을 준비한 뒤 별도로 실행합니다.
 
 ```sh
 docker build -t ureka-ops:local .
-docker run --rm -p 127.0.0.1:8084:8080 ureka-ops:local
+docker run --rm -p 127.0.0.1:8084:8080 --env-file .env ureka-ops:local
 ```
 
 실행 후 별도 터미널에서 응답을 확인합니다.
@@ -54,8 +54,11 @@ Windows에서는 `gradlew.bat`를 사용합니다. 서버는 `Ctrl+C`로 종료�
 - `/healthz`: 프로세스 생존 상태를 확인합니다.
 - `/readyz`: 현재 앱 준비 상태를 확인합니다. DB·Redis·다른 서비스 의존성 검사는 포함하지 않습니다.
 - `/internal/bootstrap`: 초기 실행 확인용입니다. 실제 업무 API가 아니며 외부 Ingress에 노출하지 않습니다.
-- 실제 운영·관리 업무 API, 인증·권한, DB·Redis 연결은 후속 구현입니다.
-- DB 스키마를 자동 생성하지 않습니다. ERD 협의 후 migration과 연결을 추가합니다.
+- `GET /api/admin/v1/incidents`는 ops DB의 실제 장애 목록을 조회합니다. `status`, `limit`(기본 20, 1~100), `cursor`를 지원하며 기록이 없으면 빈 목록을 반환합니다.
+- Flyway V1은 ERD v1.1의 `ops.incidents`와 `ops.incident_features`만 만듭니다. 다른 업무 API는 아직 없습니다.
+- `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_PUBLIC_KEY`, `REDIS_HOST`, `REDIS_PORT`를 배포 환경에 설정합니다. JWT 공개키가 없거나 Redis의 토큰 계열을 확인할 수 없으면 관리자 API를 허용하지 않습니다.
+- 현재 auth가 관리자 역할을 발급하기 전이므로 서명된 회원 토큰의 `roles` 배열에 `ADMIN`이 있을 때만 조회를 허용합니다. 실제 관리자 로그인 연동은 클레임 계약 확정 후 확인해야 합니다.
+- 관리자 IP 제한은 이 API에 넣지 않았습니다(추후 Ingress/CN 범위).
 - 통합 Compose는 별도 로컬 개발 환경 묶음에서 관리하며 이 저장소에는 포함하지 않았습니다.
 
 ## 협업 및 배포 원칙
@@ -63,3 +66,15 @@ Windows에서는 `gradlew.bat`를 사용합니다. 서버는 `Ctrl+C`로 종료�
 - 작업 브랜치 → PR → main을 사용하며 develop 브랜치는 두지 않습니다.
 - dev/prod는 GitOps 환경별 설정으로 구분합니다.
 - main 병합은 prod 배포를 뜻하지 않습니다.
+
+## 장애 목록 테스트
+
+PostgreSQL 18이 필요한 통합 테스트입니다. 로컬에서는 Docker가 실행 중일 때 다음을 사용합니다.
+
+```sh
+bash scripts/test-env.sh start
+./gradlew test bootJar
+bash scripts/test-env.sh stop
+```
+
+CI도 같은 PostgreSQL 테스트 DB에서 Flyway와 조회·권한·오류를 검증합니다. Docker 이미지 빌드는 `bootJar`만 수행하며, 테스트는 CI의 DB 서비스가 있는 build job에서 별도로 실행합니다. 테스트 JWT 키는 실행 시 생성하며 저장소에 개인키를 넣지 않습니다.
