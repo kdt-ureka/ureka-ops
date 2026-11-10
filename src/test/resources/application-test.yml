@@ -3,3 +3,7 @@ spring:
     url: ${DB_URL:jdbc:postgresql://127.0.0.1:54329/ureka_ops_test}
     username: ${DB_USERNAME:postgres}
     password: ${DB_PASSWORD:}
+management:
+  health:
+    redis:
+      enabled: false
