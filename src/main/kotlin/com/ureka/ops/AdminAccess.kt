@@ -6,9 +6,7 @@ import com.nimbusds.jose.crypto.RSASSAVerifier
 import com.nimbusds.jwt.SignedJWT
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
-import org.springframework.core.env.Environment
-import org.springframework.dao.DataAccessException
-import org.springframework.data.redis.core.StringRedisTemplate
+import org.springframework.beans.factory.annotation.Value
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.stereotype.Component
@@ -23,44 +21,58 @@ import java.time.Instant
 import java.util.Base64
 import java.util.UUID
 
-/** auth의 역할 클레임 계약이 반영되기 전까지 roles 배열만 허용한다. 역할이 없으면 거부한다. */
+/** 공개키와 필수 클레임은 JWT·actor 계약에 따라 검사한다. auth의 Redis는 조회하지 않는다. */
 @Component
 class AdminAccess(
-    private val environment: Environment,
-    private val redis: StringRedisTemplate,
+    @Value("\${ureka.security.jwt-public-key:}") configuredPublicKey: String,
     private val mapper: ObjectMapper,
 ) : HandlerInterceptor {
+    // 잘못된 설정은 요청별 인증 실패와 구별한다. 공개키는 한 번만 파싱한다.
+    private val publicKey: RSAPublicKey? = runCatching {
+        val keyBytes = Base64.getDecoder().decode(
+            configuredPublicKey.lineSequence().filterNot { it.startsWith("-----") }.joinToString("").trim()
+        )
+        KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(keyBytes)) as RSAPublicKey
+    }.getOrNull()
+
     override fun preHandle(request: HttpServletRequest, response: HttpServletResponse, handler: Any): Boolean {
         val header = request.getHeader("Authorization")
         val token = header?.let { Regex("^Bearer (\\S+)$", RegexOption.IGNORE_CASE).matchEntire(it)?.groupValues?.get(1) }
         if (token == null) return reject(response, request, HttpStatus.UNAUTHORIZED, "AUTH_UNAUTHORIZED", "로그인이 필요합니다")
-        val publicKey = environment.getProperty("ureka.security.jwt-public-key")?.takeIf(String::isNotBlank)
+        val key = publicKey
             ?: return reject(response, request, HttpStatus.SERVICE_UNAVAILABLE, "COMMON_SERVICE_UNAVAILABLE", "일시적으로 사용할 수 없습니다")
-        val claims = try {
-            val keyBytes = Base64.getDecoder().decode(publicKey.lineSequence().filterNot { it.startsWith("-----") }.joinToString("").trim())
-            val key = KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(keyBytes)) as RSAPublicKey
+
+        val raw = try {
             val jwt = SignedJWT.parse(token)
-            if (jwt.header.algorithm != JWSAlgorithm.RS256 || !jwt.verify(RSASSAVerifier(key))) null else jwt.jwtClaimsSet
+            if (jwt.header.algorithm != JWSAlgorithm.RS256 || !jwt.verify(RSASSAVerifier(key))) null
+            else jwt.payload.toJSONObject()
         } catch (_: Exception) { null }
-        if (claims == null || claims.issuer != "ureka-auth" || claims.expirationTime == null ||
-            !claims.expirationTime.toInstant().isAfter(Instant.now()))
-            return reject(response, request, HttpStatus.UNAUTHORIZED, "AUTH_UNAUTHORIZED", "로그인이 필요합니다")
-        val member = try {
-            UUID.fromString(claims.subject)
-            claims.getStringClaim("typ") == "access"
-        } catch (_: Exception) { false }
-        if (!member) return reject(response, request, HttpStatus.UNAUTHORIZED, "AUTH_UNAUTHORIZED", "로그인이 필요합니다")
-        val familyId = try { UUID.fromString(claims.getStringClaim("fid")) } catch (_: Exception) { null }
-        if (familyId == null) return reject(response, request, HttpStatus.UNAUTHORIZED, "AUTH_UNAUTHORIZED", "로그인이 필요합니다")
-        val active = try { redis.hasKey("auth:family:$familyId") == true } catch (_: DataAccessException) {
-            return reject(response, request, HttpStatus.SERVICE_UNAVAILABLE, "COMMON_SERVICE_UNAVAILABLE", "일시적으로 사용할 수 없습니다")
-        }
-        if (!active) return reject(response, request, HttpStatus.UNAUTHORIZED, "AUTH_UNAUTHORIZED", "로그인이 필요합니다")
-        val roles = try { claims.getStringListClaim("roles") } catch (_: Exception) { null }
-        if (roles == null || "ADMIN" !in roles)
+        if (raw == null) return reject(response, request, HttpStatus.UNAUTHORIZED, "AUTH_UNAUTHORIZED", "로그인이 필요합니다")
+
+        val subject = raw["sub"] as? String
+        val actorId = raw["actor_id"] as? String
+        val type = raw["typ"] as? String
+        val issuedAt = raw["iat"] as? Number
+        val expiresAt = raw["exp"] as? Number
+        val validClaims = raw["iss"] == "ureka-auth" &&
+            subject?.isUuid() == true && actorId?.isUuid() == true &&
+            (type == "access" || type == "guest") &&
+            issuedAt?.isIntegralSeconds() == true && expiresAt?.isIntegralSeconds() == true &&
+            (type != "access" || (raw["fid"] as? String)?.isUuid() == true) &&
+            (type != "guest" || subject == actorId)
+        if (!validClaims) return reject(response, request, HttpStatus.UNAUTHORIZED, "AUTH_UNAUTHORIZED", "로그인이 필요합니다")
+        if (expiresAt!!.toLong() <= Instant.now().epochSecond)
+            return reject(response, request, HttpStatus.UNAUTHORIZED, "AUTH_TOKEN_EXPIRED", "토큰이 만료되었습니다")
+        if (type == "guest") return reject(response, request, HttpStatus.FORBIDDEN, "AUTH_FORBIDDEN", "권한이 없습니다")
+
+        val roles = raw["roles"] as? List<*>
+        if (roles == null || !roles.all { it is String } || "ADMIN" !in roles)
             return reject(response, request, HttpStatus.FORBIDDEN, "AUTH_FORBIDDEN", "권한이 없습니다")
         return true
     }
+
+    private fun String.isUuid(): Boolean = try { UUID.fromString(this); true } catch (_: IllegalArgumentException) { false }
+    private fun Number.isIntegralSeconds(): Boolean = this is Long || this is Int
 
     private fun reject(response: HttpServletResponse, request: HttpServletRequest, status: HttpStatus, code: String, message: String): Boolean {
         response.status = status.value()

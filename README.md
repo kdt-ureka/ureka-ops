@@ -52,12 +52,12 @@ Windows에서는 `gradlew.bat`를 사용합니다. 서버는 `Ctrl+C`로 종료�
 ## 현재 구현 범위와 주의 사항
 
 - `/healthz`: 프로세스 생존 상태를 확인합니다.
-- `/readyz`: 현재 앱 준비 상태를 확인합니다. DB·Redis·다른 서비스 의존성 검사는 포함하지 않습니다.
+- `/readyz`: 현재 앱 준비 상태를 확인합니다. DB·다른 서비스 의존성 검사는 포함하지 않습니다.
 - `/internal/bootstrap`: 초기 실행 확인용입니다. 실제 업무 API가 아니며 외부 Ingress에 노출하지 않습니다.
 - `GET /api/admin/v1/incidents`는 ops DB의 실제 장애 목록을 조회합니다. `status`, `limit`(기본 20, 1~100), `cursor`를 지원하며 기록이 없으면 빈 목록을 반환합니다.
-- Flyway V1은 ERD v1.1의 `ops.incidents`와 `ops.incident_features`만 만듭니다. 다른 업무 API는 아직 없습니다.
-- `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_PUBLIC_KEY`, `REDIS_HOST`, `REDIS_PORT`를 배포 환경에 설정합니다. JWT 공개키가 없거나 Redis의 토큰 계열을 확인할 수 없으면 관리자 API를 허용하지 않습니다.
-- 현재 auth가 관리자 역할을 발급하기 전이므로 서명된 회원 토큰의 `roles` 배열에 `ADMIN`이 있을 때만 조회를 허용합니다. 실제 관리자 로그인 연동은 클레임 계약 확정 후 확인해야 합니다.
+- Flyway V1은 ERD v1.1의 `ops.incidents`와 `ops.incident_features`를 만들고, V2는 장애 목록의 생성일 기준 인덱스로 교체합니다. 다른 업무 API는 아직 없습니다.
+- `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_PUBLIC_KEY`를 배포 환경에 설정합니다. JWT 공개키가 없거나 잘못되면 관리자 API가 503을 반환합니다. ops는 auth Redis의 토큰 계열을 조회하지 않습니다.
+- [JWT·actor 계약](https://github.com/kdt-ureka/ureka-docs/blob/main/api/JWT_actor_%EA%B3%84%EC%95%BD_v1.0.md)에 따라 서명과 필수 클레임을 확인하고 회원 토큰의 `roles` 배열에 `ADMIN`이 있을 때만 조회를 허용합니다. 실제 관리자 로그인 연동은 auth 발급 토큰으로 별도 확인해야 합니다.
 - 관리자 IP 제한은 이 API에 넣지 않았습니다(추후 Ingress/CN 범위).
 - 통합 Compose는 별도 로컬 개발 환경 묶음에서 관리하며 이 저장소에는 포함하지 않았습니다.
 

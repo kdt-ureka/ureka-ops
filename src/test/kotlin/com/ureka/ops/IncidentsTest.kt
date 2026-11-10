@@ -8,12 +8,9 @@ import com.nimbusds.jwt.SignedJWT
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.mockito.BDDMockito.given
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc
 import org.springframework.boot.test.context.SpringBootTest
-import org.springframework.boot.test.mock.mockito.MockBean
-import org.springframework.data.redis.core.StringRedisTemplate
 import org.springframework.dao.DataAccessResourceFailureException
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.test.context.ActiveProfiles
@@ -37,11 +34,9 @@ import org.springframework.mock.web.MockHttpServletRequest
 class IncidentsTest {
     @Autowired lateinit var mvc: MockMvc
     @Autowired lateinit var jdbc: JdbcTemplate
-    @MockBean lateinit var redis: StringRedisTemplate
 
     companion object {
         private val keys = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
-        private val family = UUID.randomUUID()
 
         @JvmStatic
         @DynamicPropertySource
@@ -51,11 +46,24 @@ class IncidentsTest {
             registry.add("ureka.security.jwt-public-key") { pem }
         }
 
-        private fun token(roles: List<String>?, type: String = "access"): String {
-            val claims = JWTClaimsSet.Builder().issuer("ureka-auth").subject(UUID.randomUUID().toString())
-                .expirationTime(Date.from(Instant.now().plusSeconds(300)))
-                .claim("typ", type).claim("fid", family.toString())
-            if (roles != null) claims.claim("roles", roles)
+        private fun token(
+            roles: List<String>?,
+            type: String = "access",
+            expiresAt: Instant = Instant.now().plusSeconds(300),
+            includeActorId: Boolean = true,
+            includeIssuedAt: Boolean = true,
+            includeFid: Boolean = true,
+            malformedRoles: Boolean = false,
+        ): String {
+            val actorId = UUID.randomUUID().toString()
+            val claims = JWTClaimsSet.Builder().issuer("ureka-auth")
+                .subject(if (type == "guest") actorId else UUID.randomUUID().toString())
+                .expirationTime(Date.from(expiresAt)).claim("typ", type)
+            if (includeActorId) claims.claim("actor_id", actorId)
+            if (includeIssuedAt) claims.issueTime(Date.from(Instant.now()))
+            if (includeFid && type == "access") claims.claim("fid", UUID.randomUUID().toString())
+            if (malformedRoles) claims.claim("roles", "ADMIN")
+            else if (roles != null) claims.claim("roles", roles)
             return SignedJWT(JWSHeader(JWSAlgorithm.RS256), claims.build()).apply {
                 sign(RSASSASigner(keys.private as RSAPrivateKey))
             }.serialize()
@@ -69,17 +77,15 @@ class IncidentsTest {
     }
 
     private fun admin() = token(listOf("ADMIN"))
-    private fun active() { given(redis.hasKey("auth:family:$family")).willReturn(true) }
-    private fun insert(id: UUID, status: String, updated: Instant) {
+    private fun insert(id: UUID, status: String, created: Instant) {
         jdbc.update(
             "INSERT INTO ops.incidents(incident_id,title,status,impact,created_at,updated_at) VALUES(?,?,?,'영향',?,?)",
-            id, "장애-$status", status, java.sql.Timestamp.from(updated), java.sql.Timestamp.from(updated),
+            id, "장애-$status", status, java.sql.Timestamp.from(created), java.sql.Timestamp.from(created),
         )
     }
 
     @Test
     fun `Flyway creates only the two initial tables and an empty list is valid`() {
-        active()
         mvc.perform(get("/api/admin/v1/incidents").header("Authorization", "Bearer ${admin()}"))
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.data.items.length()").value(0))
@@ -91,7 +97,6 @@ class IncidentsTest {
 
     @Test
     fun `filters status and paginates without repeating or skipping equal timestamps`() {
-        active()
         val instant = Instant.parse("2026-11-09T00:00:00.123456Z")
         val ids = (1..3).map { UUID(0, it.toLong()) }
         ids.forEach { insert(it, "CHECKING", instant) }
@@ -113,7 +118,6 @@ class IncidentsTest {
 
     @Test
     fun `invalid input and cursor have contract errors`() {
-        active()
         mvc.perform(get("/api/admin/v1/incidents?limit=101").header("Authorization", "Bearer ${admin()}"))
             .andExpect(status().isBadRequest).andExpect(jsonPath("$.error.code").value("COMMON_INVALID_INPUT"))
         mvc.perform(get("/api/admin/v1/incidents?cursor=bad").header("Authorization", "Bearer ${admin()}"))
@@ -122,7 +126,6 @@ class IncidentsTest {
 
     @Test
     fun `only a valid member token with ADMIN role may read incidents`() {
-        active()
         mvc.perform(get("/api/admin/v1/incidents"))
             .andExpect(status().isUnauthorized).andExpect(jsonPath("$.error.code").value("AUTH_UNAUTHORIZED"))
         mvc.perform(get("/api/admin/v1/incidents").header("Authorization", "Bearer ${token(null)}"))
@@ -130,14 +133,62 @@ class IncidentsTest {
         mvc.perform(get("/api/admin/v1/incidents").header("Authorization", "Bearer ${token(listOf("MEMBER"))}"))
             .andExpect(status().isForbidden)
         mvc.perform(get("/api/admin/v1/incidents").header("Authorization", "Bearer ${token(listOf("ADMIN"), "guest")}"))
-            .andExpect(status().isUnauthorized)
+            .andExpect(status().isForbidden).andExpect(jsonPath("$.error.code").value("AUTH_FORBIDDEN"))
         mvc.perform(get("/api/admin/v1/incidents").header("Authorization", "Bearer invalid"))
             .andExpect(status().isUnauthorized)
     }
 
     @Test
+    fun `expired and incomplete tokens are rejected with contract codes`() {
+        mvc.perform(get("/api/admin/v1/incidents").header("Authorization",
+            "Bearer ${token(listOf("ADMIN"), expiresAt = Instant.now().minusSeconds(30))}"))
+            .andExpect(status().isUnauthorized).andExpect(jsonPath("$.error.code").value("AUTH_TOKEN_EXPIRED"))
+        for (invalid in listOf(
+            token(listOf("ADMIN"), includeActorId = false),
+            token(listOf("ADMIN"), includeIssuedAt = false),
+            token(listOf("ADMIN"), includeFid = false),
+        )) {
+            mvc.perform(get("/api/admin/v1/incidents").header("Authorization", "Bearer $invalid"))
+                .andExpect(status().isUnauthorized).andExpect(jsonPath("$.error.code").value("AUTH_UNAUTHORIZED"))
+        }
+        mvc.perform(get("/api/admin/v1/incidents").header("Authorization",
+            "Bearer ${token(null, malformedRoles = true)}"))
+            .andExpect(status().isForbidden).andExpect(jsonPath("$.error.code").value("AUTH_FORBIDDEN"))
+    }
+
+    @Test
+    fun `pagination keeps created order when an incident is updated between pages`() {
+        val firstId = UUID(0, 101)
+        val secondId = UUID(0, 102)
+        val thirdId = UUID(0, 103)
+        val base = Instant.parse("2026-11-09T00:00:00Z")
+        insert(firstId, "CHECKING", base)
+        insert(secondId, "CHECKING", base.plusSeconds(1))
+        insert(thirdId, "CHECKING", base.plusSeconds(2))
+        val first = mvc.perform(get("/api/admin/v1/incidents?limit=1")
+            .header("Authorization", "Bearer ${admin()}")).andExpect(status().isOk)
+            .andExpect(jsonPath("$.data.items[0].incidentId").value(thirdId.toString()))
+            .andReturn().response.contentAsString
+        val cursor = com.fasterxml.jackson.module.kotlin.jacksonObjectMapper().readTree(first).at("/data/nextCursor").asText()
+        jdbc.update("UPDATE ops.incidents SET title = '수정됨' WHERE incident_id = ?", firstId)
+        mvc.perform(get("/api/admin/v1/incidents").param("limit", "2").param("cursor", cursor)
+            .header("Authorization", "Bearer ${admin()}")).andExpect(status().isOk)
+            .andExpect(jsonPath("$.data.items[0].incidentId").value(secondId.toString()))
+            .andExpect(jsonPath("$.data.items[1].incidentId").value(firstId.toString()))
+    }
+
+    @Test
+    fun `invalid public key is a service error instead of an authentication error`() {
+        val response = org.springframework.mock.web.MockHttpServletResponse()
+        AdminAccess("invalid public key", com.fasterxml.jackson.module.kotlin.jacksonObjectMapper())
+            .preHandle(MockHttpServletRequest().apply {
+                addHeader("Authorization", "Bearer ${admin()}")
+            }, response, Any())
+        assertEquals(503, response.status)
+    }
+
+    @Test
     fun `valid incoming request ID is retained for success and errors`() {
-        active()
         mvc.perform(get("/api/admin/v1/incidents").header("Authorization", "Bearer ${admin()}")
             .header("X-Request-Id", "req_001"))
             .andExpect(status().isOk).andExpect(jsonPath("$.meta.requestId").value("req_001"))

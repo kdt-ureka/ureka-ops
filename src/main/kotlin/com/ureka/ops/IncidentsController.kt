@@ -57,8 +57,8 @@ class ApiErrors {
 
 @RestController
 class IncidentsController(private val jdbc: JdbcTemplate) {
-    private data class Cursor(val updatedAt: Instant, val id: UUID)
-    private data class Row(val summary: IncidentSummary, val updatedAt: Instant)
+    private data class Cursor(val createdAt: Instant, val id: UUID)
+    private data class Row(val summary: IncidentSummary, val createdAt: Instant)
 
     @GetMapping("/api/admin/v1/incidents")
     fun list(
@@ -74,16 +74,16 @@ class IncidentsController(private val jdbc: JdbcTemplate) {
             throw ApiProblem(HttpStatus.BAD_REQUEST, "COMMON_INVALID_INPUT", "입력값을 확인해 주세요")
         val after = cursor?.let(::decodeCursor)
         val sql = buildString {
-            append("SELECT incident_id, title, status, occurred_at, recovered_at, updated_at FROM ops.incidents WHERE 1=1")
+            append("SELECT incident_id, title, status, occurred_at, recovered_at, created_at FROM ops.incidents WHERE 1=1")
             if (status != null) append(" AND status = ?")
-            if (after != null) append(" AND (updated_at, incident_id) < (?, ?)")
-            append(" ORDER BY updated_at DESC, incident_id DESC LIMIT ?")
+            if (after != null) append(" AND (created_at, incident_id) < (?, ?)")
+            append(" ORDER BY created_at DESC, incident_id DESC LIMIT ?")
         }
         val rows = jdbc.query(sql, PreparedStatementSetter { statement ->
             var index = 1
             if (status != null) statement.setString(index++, status)
             if (after != null) {
-                statement.setTimestamp(index++, Timestamp.from(after.updatedAt))
+                statement.setTimestamp(index++, Timestamp.from(after.createdAt))
                 statement.setObject(index++, after.id)
             }
             statement.setInt(index, size + 1)
@@ -93,16 +93,16 @@ class IncidentsController(private val jdbc: JdbcTemplate) {
                     rs.getObject("incident_id", UUID::class.java), rs.getString("title"), rs.getString("status"),
                     rs.getTimestamp("occurred_at")?.toInstant(), rs.getTimestamp("recovered_at")?.toInstant(),
                 ),
-                rs.getTimestamp("updated_at").toInstant(),
+                rs.getTimestamp("created_at").toInstant(),
             )
         })
         val page = rows.take(size)
-        val next = if (rows.size > size) page.last().let { encodeCursor(Cursor(it.updatedAt, it.summary.incidentId)) } else null
+        val next = if (rows.size > size) page.last().let { encodeCursor(Cursor(it.createdAt, it.summary.incidentId)) } else null
         return DataResponse(IncidentPage(page.map(Row::summary), next), ResponseMeta(requestId(request)))
     }
 
     private fun encodeCursor(cursor: Cursor): String = Base64.getUrlEncoder().withoutPadding().encodeToString(
-        "${cursor.updatedAt}|${cursor.id}".toByteArray(StandardCharsets.UTF_8)
+        "${cursor.createdAt}|${cursor.id}".toByteArray(StandardCharsets.UTF_8)
     )
 
     private fun decodeCursor(value: String): Cursor = try {
