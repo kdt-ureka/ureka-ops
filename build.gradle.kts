@@ -27,6 +27,10 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 kotlin { compilerOptions { freeCompilerArgs.addAll("-Xjsr305=strict") } }
-tasks.withType<Test> { useJUnitPlatform() }
+tasks.withType<Test> {
+    useJUnitPlatform()
+    testLogging { events("failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL; showStackTraces = false }
+}
 tasks.bootJar { archiveFileName.set("app.jar") }
 tasks.jar { enabled = false }
+

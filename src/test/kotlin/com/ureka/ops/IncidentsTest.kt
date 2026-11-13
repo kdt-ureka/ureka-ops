@@ -72,6 +72,9 @@ class IncidentsTest {
 
     @AfterEach
     fun clean() {
+        jdbc.update("DELETE FROM ops.incident_timeline")
+        jdbc.update("DELETE FROM ops.alerts")
+        jdbc.update("DELETE FROM ops.idempotency_keys")
         jdbc.update("DELETE FROM ops.incident_features")
         jdbc.update("DELETE FROM ops.incidents")
     }
@@ -154,14 +157,14 @@ class IncidentsTest {
     }
 
     @Test
-    fun `Flyway creates only the two initial tables and an empty list is valid`() {
+    fun `Flyway creates the incident write tables and an empty list is valid`() {
         mvc.perform(get("/api/admin/v1/incidents").header("Authorization", "Bearer ${admin()}"))
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.data.items.length()").value(0))
             .andExpect(jsonPath("$.data.nextCursor").value(null))
             .andExpect(jsonPath("$.meta.requestId").exists())
-        val tables = jdbc.queryForList("SELECT tablename FROM pg_tables WHERE schemaname='ops' AND tablename LIKE 'incident%'", String::class.java)
-        assertEquals(setOf("incidents", "incident_features"), tables.toSet())
+        val tables = jdbc.queryForList("SELECT tablename FROM pg_tables WHERE schemaname='ops' AND tablename <> 'flyway_schema_history'", String::class.java)
+        assertEquals(setOf("incidents", "incident_features", "incident_timeline", "alerts", "idempotency_keys"), tables.toSet())
     }
 
     @Test
@@ -283,3 +286,4 @@ class IncidentsTest {
         assertEquals("COMMON_SERVICE_UNAVAILABLE", response.body?.error?.code)
     }
 }
+

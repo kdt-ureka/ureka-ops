@@ -1,0 +1,104 @@
+package com.ureka.ops
+
+import com.fasterxml.jackson.databind.JsonNode
+import org.springframework.http.HttpStatus
+import java.text.Normalizer
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.util.UUID
+
+data class InputDetail(val field: String, val reason: String)
+data class NoticeInput(val message: String?, val active: Boolean)
+data class IncidentInput(
+    val fields: Set<String>,
+    val title: String? = null,
+    val features: List<String>? = null,
+    val impact: String? = null,
+    val occurredAt: Instant? = null,
+    val expectedRecoveryAt: Instant? = null,
+    val userNotice: NoticeInput? = null,
+    val alertIds: List<UUID> = emptyList(),
+)
+
+/** JSON의 숫자/boolean을 문자열로 바꾸지 않고 공통 Validation 기준을 적용한다. */
+object IncidentInputs {
+    private val editable = setOf("title", "features", "impact", "occurredAt", "expectedRecoveryAt", "userNotice")
+    private val features = setOf("SYSTEM_REC", "CUSTOM_REC_CHAT", "CUSTOM_PERSONA_CREATE", "CHAT_HISTORY", "SEARCH", "SYSTEM_CHAT", "AUTH")
+    private val uuid = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+    fun invalid(field: String, reason: String = "INVALID_FORMAT"): Nothing =
+        throw ApiProblem(HttpStatus.BAD_REQUEST, "COMMON_INVALID_INPUT", "입력값을 확인해 주세요", listOf(InputDetail(field, reason)))
+
+    fun id(value: String, field: String): UUID {
+        if (!uuid.matches(value)) invalid(field)
+        return UUID.fromString(value)
+    }
+
+    fun parse(body: JsonNode, create: Boolean): IncidentInput {
+        if (!body.isObject) invalid("body")
+        val names = body.fieldNames().asSequence().toSet()
+        val allowed = if (create) editable + "alertIds" else editable
+        names.firstOrNull { it !in allowed }?.let { invalid(it, "UNKNOWN_FIELD") }
+        if (!create && names.isEmpty()) invalid("body", "REQUIRED")
+        if (create) for (field in listOf("title", "features", "impact", "occurredAt", "expectedRecoveryAt")) {
+            if (field !in names) invalid(field, "REQUIRED")
+        }
+        val selected = if ("features" in names) {
+            val array = body["features"]
+            if (!array.isArray || array.isEmpty) invalid("features")
+            val values = array.map { if (!it.isTextual || it.textValue() !in features) invalid("features") else it.textValue() }
+            if (values.distinct().size != values.size) invalid("features", "DUPLICATE")
+            values.sorted()
+        } else null
+        val notice = if ("userNotice" in names) {
+            val node = body["userNotice"]
+            if (!node.isObject) invalid("userNotice")
+            node.fieldNames().asSequence().firstOrNull { it !in setOf("message", "active") }?.let { invalid("userNotice.$it", "UNKNOWN_FIELD") }
+            if (node["active"]?.isBoolean != true) invalid("userNotice.active")
+            val active = node["active"].booleanValue()
+            val message = node["message"]?.let { text(it, "userNotice.message", if (active) 1 else 0, 500, true) }
+            if (active && message.isNullOrEmpty()) invalid("userNotice.message", "REQUIRED")
+            NoticeInput(message, active)
+        } else null
+        val alerts = if ("alertIds" in names) {
+            val array = body["alertIds"]
+            if (!array.isArray || array.size() > 50) invalid("alertIds")
+            val values = array.map { if (!it.isTextual) invalid("alertIds") else id(it.textValue(), "alertIds") }
+            if (values.distinct().size != values.size) invalid("alertIds", "DUPLICATE")
+            values.sortedBy(UUID::toString)
+        } else emptyList()
+        return IncidentInput(
+            names.sorted().toSet(),
+            body["title"]?.let { text(it, "title", 1, 100, false) }, selected,
+            body["impact"]?.let { text(it, "impact", 1, 2000, true) },
+            body["occurredAt"]?.let { time(it, "occurredAt") },
+            body["expectedRecoveryAt"]?.let { time(it, "expectedRecoveryAt") }, notice, alerts,
+        )
+    }
+
+    private fun text(node: JsonNode, field: String, min: Int, max: Int, newline: Boolean): String {
+        if (!node.isTextual) invalid(field)
+        val raw = node.textValue()
+        var index = 0
+        while (index < raw.length) {
+            val c = raw[index]
+            if (Character.isHighSurrogate(c)) {
+                if (index + 1 >= raw.length || !Character.isLowSurrogate(raw[index + 1])) invalid(field)
+                index += 2
+            } else {
+                if (Character.isLowSurrogate(c)) invalid(field)
+                index++
+            }
+        }
+        if (raw.any { (it.isISOControl() && !(newline && it in "\r\n")) || (!newline && it in "\u2028\u2029") }) invalid(field)
+        val value = Normalizer.normalize(raw, Normalizer.Form.NFC).trim()
+        if (value.codePointCount(0, value.length) !in min..max) invalid(field, "LENGTH")
+        return value
+    }
+
+    private fun time(node: JsonNode, field: String): Instant? {
+        if (node.isNull) return null
+        if (!node.isTextual) invalid(field)
+        return try { OffsetDateTime.parse(node.textValue()).toInstant() } catch (_: RuntimeException) { invalid(field) }
+    }
+}

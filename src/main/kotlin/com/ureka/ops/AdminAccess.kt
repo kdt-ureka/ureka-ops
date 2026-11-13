@@ -71,6 +71,7 @@ class AdminAccess(
         val roles = raw["roles"] as? List<*>
         if (roles == null || !roles.all { it is String } || "ADMIN" !in roles)
             return reject(response, request, HttpStatus.FORBIDDEN, "AUTH_FORBIDDEN", "권한이 없습니다")
+        request.setAttribute("ureka.adminUserId", UUID.fromString(subject))
         return true
     }
 
@@ -92,3 +93,4 @@ class AdminAccessConfiguration(private val adminAccess: AdminAccess) : WebMvcCon
         registry.addInterceptor(adminAccess).addPathPatterns("/api/admin/**")
     }
 }
+
