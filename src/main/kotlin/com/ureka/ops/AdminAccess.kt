@@ -36,6 +36,9 @@ class AdminAccess(
     }.getOrNull()
 
     override fun preHandle(request: HttpServletRequest, response: HttpServletResponse, handler: Any): Boolean {
+        // API-OPS-013만 공개한다. 같은 경로의 쓰기 요청과 다른 관리자 API는 계속 검증한다.
+        if (request.method == "GET" && request.requestURI == request.contextPath + "/api/admin/v1/public-notice") return true
+
         val header = request.getHeader("Authorization")
         val token = header?.let { Regex("^Bearer (\\S+)$", RegexOption.IGNORE_CASE).matchEntire(it)?.groupValues?.get(1) }
         if (token == null) return reject(response, request, HttpStatus.UNAUTHORIZED, "AUTH_UNAUTHORIZED", "로그인이 필요합니다")

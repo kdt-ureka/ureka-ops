@@ -77,6 +77,69 @@ class IncidentsTest {
     }
 
     private fun admin() = token(listOf("ADMIN"))
+
+    @Test
+    fun `public notice is readable without login or admin role even with an invalid token`() {
+        for (authorization in listOf(null, "Bearer ${token(listOf("USER"))}", "Bearer invalid")) {
+            val request = get("/api/admin/v1/public-notice").header("X-Request-Id", "notice-check")
+            if (authorization != null) request.header("Authorization", authorization)
+            mvc.perform(request)
+                .andExpect(status().isOk)
+                .andExpect(jsonPath("$.data.notice").value(null))
+                .andExpect(jsonPath("$.meta.requestId").value("notice-check"))
+        }
+    }
+
+    @Test
+    fun `public notice returns only the latest active message and time with stable tie breaking`() {
+        val time = Instant.parse("2026-11-13T01:00:00Z")
+        for (number in 1..3) {
+            val updated = if (number == 1) time.minusSeconds(1) else time
+            jdbc.update(
+                """INSERT INTO ops.incidents
+                (incident_id,title,impact,notice_status,notice_message,created_at,updated_at)
+                VALUES (?,'비공개 장애 제목','비공개 영향','ACTIVE',?,?,?)""",
+                UUID(0, number.toLong()), "공개 안내 $number",
+                java.sql.Timestamp.from(updated), java.sql.Timestamp.from(updated),
+            )
+        }
+        val response = mvc.perform(get("/api/admin/v1/public-notice"))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.data.notice.message").value("공개 안내 3"))
+            .andExpect(jsonPath("$.data.notice.updatedAt").value(time.toString()))
+            .andReturn().response.contentAsString
+        val notice = com.fasterxml.jackson.module.kotlin.jacksonObjectMapper().readTree(response).at("/data/notice")
+        assertEquals(setOf("message", "updatedAt"), notice.fieldNames().asSequence().toSet())
+    }
+
+    @Test
+    fun `unknown absent and ended notices are not published`() {
+        for (noticeStatus in listOf("UNKNOWN", "NONE", "ENDED")) {
+            jdbc.update(
+                """INSERT INTO ops.incidents (incident_id,title,impact,notice_status,notice_message)
+                VALUES (?,'비공개 제목','비공개 영향',?,'표시하지 않을 안내')""",
+                UUID.randomUUID(), noticeStatus,
+            )
+        }
+        mvc.perform(get("/api/admin/v1/public-notice"))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.data.notice").value(null))
+    }
+
+    @Test
+    fun `public exception is limited to the exact GET path including when a context path is used`() {
+        mvc.perform(get("/ops/api/admin/v1/public-notice").contextPath("/ops"))
+            .andExpect(status().isOk)
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/admin/v1/public-notice"))
+            .andExpect(status().isUnauthorized)
+        mvc.perform(get("/api/admin/v1/public-notice/extra"))
+            .andExpect(status().isUnauthorized)
+        mvc.perform(get("/api/admin/v1/incidents"))
+            .andExpect(status().isUnauthorized)
+        mvc.perform(get("/api/admin/v1/incidents").header("Authorization", "Bearer ${token(listOf("USER"))}"))
+            .andExpect(status().isForbidden)
+    }
+
     private fun insert(id: UUID, status: String, created: Instant) {
         jdbc.update(
             "INSERT INTO ops.incidents(incident_id,title,status,impact,created_at,updated_at) VALUES(?,?,?,'영향',?,?)",
