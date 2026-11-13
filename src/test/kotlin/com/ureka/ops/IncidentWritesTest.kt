@@ -175,7 +175,7 @@ class IncidentWritesTest {
             body().apply { this["title"] = "x".repeat(101) }, body().apply { this["title"] = "a\nb" },
             body().apply { this["impact"] = " " }, body().apply { this["features"] = listOf("AUTH", "AUTH") },
             body().apply { this["features"] = listOf("UNKNOWN") }, body().apply { this["title"] = 123 },
-            body().apply { this["title"] = "bad\ttext" }, 
+            body().apply { this["title"] = "bad\ttext" },
             body().apply { this["occurredAt"] = "2026-11-13T12:00:00" },
             body().apply { this["userNotice"] = mapOf("active" to "true", "message" to "안내") },
             body().apply { this["userNotice"] = mapOf("active" to true, "message" to " ") },
