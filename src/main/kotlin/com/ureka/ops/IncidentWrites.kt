@@ -22,7 +22,7 @@ import java.sql.Timestamp
 import java.time.Instant
 import java.util.UUID
 
-data class UserNotice(val message: String?, val active: Boolean)
+data class UserNotice(val message: String, val active: Boolean)
 data class IncidentNote(val noteId: UUID, val text: String, val createdAt: Instant)
 data class IncidentDetail(
     val incidentId: UUID, val title: String, val features: List<String>, val impact: String,
@@ -104,7 +104,7 @@ class IncidentWrites(private val jdbc: JdbcTemplate, private val mapper: ObjectM
         return result
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     fun detail(id: UUID): IncidentData = read(id)
 
     @Transactional
@@ -139,7 +139,7 @@ class IncidentWrites(private val jdbc: JdbcTemplate, private val mapper: ObjectM
                     id, rs.getString("title"), emptyList(), rs.getString("impact"), rs.getString("status"),
                     rs.getTimestamp("occurred_at")?.toInstant(), rs.getTimestamp("expected_recovery_at")?.toInstant(), rs.getTimestamp("recovered_at")?.toInstant(),
                     if (rs.getString("notice_message") == null && rs.getString("notice_status") in setOf("UNKNOWN", "NONE")) null
-                    else UserNotice(rs.getString("notice_message"), rs.getString("notice_status") == "ACTIVE"), emptyList(),
+                    else UserNotice(rs.getString("notice_message") ?: "", rs.getString("notice_status") == "ACTIVE"), emptyList(),
                 )
             }, id,
         ).firstOrNull() ?: missing()

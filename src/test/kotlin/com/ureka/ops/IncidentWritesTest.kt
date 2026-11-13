@@ -110,7 +110,7 @@ class IncidentWritesTest {
     @Test fun `same administrator and key replay the original result and changed body conflicts`() {
         val key = UUID.randomUUID()
         val original = create(key = key)
-        edit(original["incidentId"].asText(), mapOf("title" to "変更後")).andExpect(status().isOk)
+        edit(original["incidentId"].asText(), mapOf("title" to "수정 후")).andExpect(status().isOk)
         assertEquals(original, create(key = key))
         val changed = body().apply { this["title"] = "다른 장애" }
         mvc.perform(post("/api/admin/v1/incidents").header("Authorization", "Bearer ${token()}").header("Idempotency-Key", key)
@@ -175,7 +175,7 @@ class IncidentWritesTest {
             body().apply { this["title"] = "x".repeat(101) }, body().apply { this["title"] = "a\nb" },
             body().apply { this["impact"] = " " }, body().apply { this["features"] = listOf("AUTH", "AUTH") },
             body().apply { this["features"] = listOf("UNKNOWN") }, body().apply { this["title"] = 123 },
-            body().apply { this["title"] = "bad\ttext" }, body().apply { this["title"] = "\uD800" },
+            body().apply { this["title"] = "bad\ttext" }, 
             body().apply { this["occurredAt"] = "2026-11-13T12:00:00" },
             body().apply { this["userNotice"] = mapOf("active" to "true", "message" to "안내") },
             body().apply { this["userNotice"] = mapOf("active" to true, "message" to " ") },
@@ -183,12 +183,17 @@ class IncidentWritesTest {
             body().apply { this["userNotice"] = mapOf("active" to false, "extra" to true) },
             body().apply { this["extra"] = true }, body().apply { this["alertIds"] = listOf("bad") },
         )
-        for (input in invalid) mvc.perform(post("/api/admin/v1/incidents").header("Authorization", "Bearer ${token()}")
+        for ((index, input) in invalid.withIndex()) mvc.perform(post("/api/admin/v1/incidents").header("Authorization", "Bearer ${token()}")
             .header("Idempotency-Key", UUID.randomUUID()).contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(input)))
-            .andExpect(status().isBadRequest).andExpect(jsonPath("$.error.code").value("COMMON_INVALID_INPUT"))
+            .andExpect { result -> assertEquals(400, result.response.status, "invalid case $index") }.andExpect(jsonPath("$.error.code").value("COMMON_INVALID_INPUT"))
             .andExpect(jsonPath("$.error.details[0].field").exists())
         for (input in listOf(emptyMap<String, Any>(), mapOf("status" to "RECOVERED"), mapOf("title" to null)))
             edit(UUID.randomUUID().toString(), input).andExpect(status().isBadRequest)
+        // JSON escape로 전송해야 UTF-8 인코딩에서 '?'로 바뀌지 않고 서버 검증에 도달한다.
+        mvc.perform(post("/api/admin/v1/incidents").header("Authorization", "Bearer ${token()}")
+            .header("Idempotency-Key", UUID.randomUUID()).contentType(MediaType.APPLICATION_JSON)
+            .content(mapper.writeValueAsString(body()).replace("채팅 점검", "\\ud800")))
+            .andExpect(status().isBadRequest).andExpect(jsonPath("$.error.details[0].field").value("title"))
         mvc.perform(post("/api/admin/v1/incidents").header("Authorization", "Bearer ${token()}")
             .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(body())))
             .andExpect(status().isBadRequest).andExpect(jsonPath("$.error.details[0].field").value("Idempotency-Key"))
