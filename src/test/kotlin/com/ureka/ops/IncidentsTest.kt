@@ -72,6 +72,9 @@ class IncidentsTest {
 
     @AfterEach
     fun clean() {
+        jdbc.update("DELETE FROM ops.incident_timeline")
+        jdbc.update("DELETE FROM ops.alerts")
+        jdbc.update("DELETE FROM ops.idempotency_keys")
         jdbc.update("DELETE FROM ops.incident_features")
         jdbc.update("DELETE FROM ops.incidents")
     }
@@ -283,3 +286,4 @@ class IncidentsTest {
         assertEquals("COMMON_SERVICE_UNAVAILABLE", response.body?.error?.code)
     }
 }
+

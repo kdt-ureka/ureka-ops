@@ -32,7 +32,7 @@ data class DataResponse<T>(val data: T, val meta: ResponseMeta)
 data class ErrorBody(val code: String, val message: String, val details: List<Any> = emptyList())
 data class ErrorResponse(val error: ErrorBody, val meta: ResponseMeta)
 
-class ApiProblem(val status: HttpStatus, val code: String, override val message: String) : RuntimeException(message)
+class ApiProblem(val status: HttpStatus, val code: String, override val message: String, val details: List<Any> = emptyList()) : RuntimeException(message)
 
 private val validRequestId = Regex("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
@@ -46,7 +46,11 @@ fun requestId(request: HttpServletRequest): String =
 class ApiErrors {
     @ExceptionHandler(ApiProblem::class)
     fun problem(e: ApiProblem, request: HttpServletRequest): ResponseEntity<ErrorResponse> =
-        ResponseEntity.status(e.status).body(ErrorResponse(ErrorBody(e.code, e.message), ResponseMeta(requestId(request))))
+        ResponseEntity.status(e.status).body(ErrorResponse(ErrorBody(e.code, e.message, e.details), ResponseMeta(requestId(request))))
+
+    @ExceptionHandler(org.springframework.http.converter.HttpMessageNotReadableException::class)
+    fun unreadable(request: HttpServletRequest): ResponseEntity<ErrorResponse> =
+        problem(ApiProblem(HttpStatus.BAD_REQUEST, "COMMON_INVALID_INPUT", "입력값을 확인해 주세요", listOf(InputDetail("body", "UNREADABLE"))), request)
 
     @ExceptionHandler(DataAccessException::class)
     fun database(@Suppress("UNUSED_PARAMETER") e: DataAccessException, request: HttpServletRequest): ResponseEntity<ErrorResponse> =
@@ -113,3 +117,4 @@ class IncidentsController(private val jdbc: JdbcTemplate) {
         throw ApiProblem(HttpStatus.BAD_REQUEST, "COMMON_INVALID_CURSOR", "잘못된 커서입니다")
     }
 }
+
