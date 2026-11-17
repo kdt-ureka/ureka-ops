@@ -1,0 +1,63 @@
+name: 작업
+description: 기능 추가·개선, 설정, 정리 작업을 등록합니다
+body:
+- type: markdown
+  attributes:
+    value: |-
+      제목은 무엇이 되면 끝인지 쉬운 문장으로 씁니다. 앞에 `[feat]` 같은 머리말은 붙이지 않습니다.
+      등록한 뒤 오른쪽에서 담당자, 라벨, 마일스톤을 꼭 고릅니다.
+- type: textarea
+  id: blocked
+  attributes:
+    label: 🚧 막힌 이유
+    description: 다른 사람 일을 기다릴 때만 씁니다. 누구의 어떤 작업을 기다리는지 적고 blocked 라벨을 붙입니다.
+- type: textarea
+  id: purpose
+  attributes:
+    label: 목적
+    description: 왜 하는지, 어느 과업(Phase 3·4 산출물)이나 요구사항에 들어가는지
+  validations:
+    required: true
+- type: input
+  id: api
+  attributes:
+    label: 관련 API·요구사항 ID
+    description: 없으면 비워 둡니다
+    placeholder: '예: API-OPS-003'
+- type: dropdown
+  id: contract
+  attributes:
+    label: 계약(API 명세·ERD)이 바뀌나
+    options:
+    - 안 바뀜
+    - 바뀜 — ureka-docs PR이 먼저 필요
+    - 모름
+- type: dropdown
+  id: db
+  attributes:
+    label: DB 변경(Flyway)이 있나
+    options:
+    - 없음
+    - 있음 — 새 migration 파일만 추가 (기존 파일 수정 금지)
+    - 모름
+- type: textarea
+  id: scope
+  attributes:
+    label: 작업 범위
+    description: 포함할 변경과 바꾸지 않는 것. 다른 서비스가 같이 바뀌어야 하면 적습니다.
+    value: "- 포함: \n- 바꾸지 않는 것: "
+  validations:
+    required: true
+- type: textarea
+  id: done
+  attributes:
+    label: 완료 기준
+    description: 확인할 수 있는 결과를 체크박스로 적습니다. 실패해야 하는 경우의 시험도 넣습니다.
+    value: "- [ ] \n- [ ] 실패해야 하는 경우도 시험했다\n- [ ] `./gradlew test` 통과"
+  validations:
+    required: true
+- type: textarea
+  id: related
+  attributes:
+    label: 관련
+    description: 선행·후행 이슈, PR, 근거 문서. 다른 레포는 kdt-ureka/ureka-docs#12처럼 씁니다.
