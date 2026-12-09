@@ -20,6 +20,9 @@ data class IncidentInput(
     val alertIds: List<UUID> = emptyList(),
 )
 
+data class StatusInput(val status: String, val note: String?)
+data class RecoveryInput(val recoveredAt: Instant, val note: String)
+
 /** JSON의 숫자/boolean을 문자열로 바꾸지 않고 공통 Validation 기준을 적용한다. */
 object IncidentInputs {
     private val editable = setOf("title", "features", "impact", "occurredAt", "expectedRecoveryAt", "userNotice")
@@ -74,6 +77,33 @@ object IncidentInputs {
             body["occurredAt"]?.let { time(it, "occurredAt") },
             body["expectedRecoveryAt"]?.let { time(it, "expectedRecoveryAt") }, notice, alerts,
         )
+    }
+
+    /** API-OPS-010. RECOVERED는 복구 확인 API(011)로만 들어가므로 여기서는 받지 않는다. */
+    fun parseStatus(body: JsonNode): StatusInput {
+        only(body, setOf("status", "note"))
+        val status = body["status"] ?: invalid("status", "REQUIRED")
+        if (!status.isTextual || status.textValue() !in setOf("CHECKING", "RESPONDING")) invalid("status")
+        return StatusInput(status.textValue(), body["note"]?.let { text(it, "note", 1, 2000, true) })
+    }
+
+    /** API-OPS-011. 복구 확인 시각은 서버의 현재 시각보다 뒤일 수 없다. */
+    fun parseRecovery(body: JsonNode, now: Instant): RecoveryInput {
+        only(body, setOf("recoveredAt", "note"))
+        val recoveredAt = time(body["recoveredAt"] ?: invalid("recoveredAt", "REQUIRED"), "recoveredAt") ?: invalid("recoveredAt", "REQUIRED")
+        if (recoveredAt.isAfter(now)) invalid("recoveredAt", "FUTURE")
+        return RecoveryInput(recoveredAt, text(body["note"] ?: invalid("note", "REQUIRED"), "note", 1, 2000, true))
+    }
+
+    /** API-OPS-012. */
+    fun parseNote(body: JsonNode): String {
+        only(body, setOf("text"))
+        return text(body["text"] ?: invalid("text", "REQUIRED"), "text", 1, 2000, true)
+    }
+
+    private fun only(body: JsonNode, allowed: Set<String>) {
+        if (!body.isObject) invalid("body")
+        body.fieldNames().asSequence().firstOrNull { it !in allowed }?.let { invalid(it, "UNKNOWN_FIELD") }
     }
 
     private fun text(node: JsonNode, field: String, min: Int, max: Int, newline: Boolean): String {

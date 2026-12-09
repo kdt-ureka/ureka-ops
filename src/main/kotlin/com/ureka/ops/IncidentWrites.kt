@@ -30,6 +30,11 @@ data class IncidentDetail(
     val userNotice: UserNotice?, val notes: List<IncidentNote>,
 )
 data class IncidentData(val incident: IncidentDetail)
+data class IncidentProgress(val incidentId: UUID, val status: String, val notes: List<IncidentNote>)
+data class IncidentProgressData(val incident: IncidentProgress)
+data class IncidentRecovery(val incidentId: UUID, val status: String, val recoveredAt: Instant)
+data class IncidentRecoveryData(val incident: IncidentRecovery)
+data class NoteData(val note: IncidentNote)
 
 @RestController
 class IncidentWritesController(private val service: IncidentWrites) {
@@ -48,6 +53,20 @@ class IncidentWritesController(private val service: IncidentWrites) {
     @PatchMapping("/api/admin/v1/incidents/{incidentId}")
     fun edit(@PathVariable incidentId: String, @RequestBody body: JsonNode, request: HttpServletRequest) =
         DataResponse(service.edit(admin(request), pathId(incidentId), IncidentInputs.parse(body, false)), ResponseMeta(requestId(request)))
+
+    @PatchMapping("/api/admin/v1/incidents/{incidentId}/status")
+    fun status(@PathVariable incidentId: String, @RequestBody body: JsonNode, request: HttpServletRequest) =
+        DataResponse(service.changeStatus(admin(request), pathId(incidentId), IncidentInputs.parseStatus(body)), ResponseMeta(requestId(request)))
+
+    @PostMapping("/api/admin/v1/incidents/{incidentId}/recovery")
+    fun recovery(@PathVariable incidentId: String, @RequestBody body: JsonNode, request: HttpServletRequest) =
+        DataResponse(service.recover(admin(request), pathId(incidentId), IncidentInputs.parseRecovery(body, Instant.now())), ResponseMeta(requestId(request)))
+
+    @PostMapping("/api/admin/v1/incidents/{incidentId}/notes")
+    fun note(@PathVariable incidentId: String, @RequestBody body: JsonNode, request: HttpServletRequest): ResponseEntity<DataResponse<NoteData>> =
+        ResponseEntity.status(HttpStatus.CREATED).body(
+            DataResponse(service.addNote(admin(request), pathId(incidentId), IncidentInputs.parseNote(body)), ResponseMeta(requestId(request)))
+        )
 
     private fun admin(request: HttpServletRequest) = request.getAttribute("ureka.adminUserId") as UUID
     private fun pathId(value: String): UUID = try { IncidentInputs.id(value, "incidentId") } catch (_: ApiProblem) {
@@ -131,6 +150,57 @@ class IncidentWrites(private val jdbc: JdbcTemplate, private val mapper: ObjectM
         return read(id)
     }
 
+    /** API-OPS-010. 확인 중 ↔ 대응 중만 오간다. 같은 상태를 다시 보내면 상태 이력은 남기지 않는다. */
+    @Transactional
+    fun changeStatus(admin: UUID, id: UUID, input: StatusInput): IncidentProgressData {
+        val current = lockOpen(id).first
+        if (current != input.status) {
+            jdbc.update("UPDATE ops.incidents SET status=?,updated_at=CURRENT_TIMESTAMP WHERE incident_id=?", input.status, id)
+            timeline(id, admin, "STATUS", "대응 상황 변경", mapOf("from" to current, "to" to input.status))
+        }
+        input.note?.let { timeline(id, admin, "NOTE", it, emptyMap<String, Any>()) }
+        return IncidentProgressData(IncidentProgress(id, input.status, notes(id)))
+    }
+
+    /** API-OPS-011. 종료는 여기서만 한다. 종료하면 수정(009)이 막히므로 켜 둔 공지는 같이 끝낸다. */
+    @Transactional
+    fun recover(admin: UUID, id: UUID, input: RecoveryInput): IncidentRecoveryData {
+        val (current, notice) = lockOpen(id)
+        jdbc.update(
+            """UPDATE ops.incidents SET status='RECOVERED',recovered_at=?,recovery_note=?,confirmed_by_user_id=?,confirmed_by_ref=?,
+                closed_recorded_at=CURRENT_TIMESTAMP,retain_until=CURRENT_TIMESTAMP+INTERVAL '1 year',
+                notice_status=CASE WHEN notice_status='ACTIVE' THEN 'ENDED' ELSE notice_status END,updated_at=CURRENT_TIMESTAMP
+                WHERE incident_id=?""", stamp(input.recoveredAt), input.note, admin, admin.toString(), id,
+        )
+        timeline(id, admin, "STATUS", "복구 확인", mapOf(
+            "from" to current, "to" to "RECOVERED", "recoveredAt" to input.recoveredAt.toString(), "noticeEnded" to (notice == "ACTIVE"),
+        ))
+        timeline(id, admin, "NOTE", input.note, emptyMap<String, Any>())
+        return IncidentRecoveryData(IncidentRecovery(id, "RECOVERED", input.recoveredAt))
+    }
+
+    /** API-OPS-012. 종료한 장애에도 메모는 남길 수 있다. 그때는 보관 기한을 새 메모 기준 1년 뒤로 늘린다. */
+    @Transactional
+    fun addNote(admin: UUID, id: UUID, text: String): NoteData {
+        val status = jdbc.query("SELECT status FROM ops.incidents WHERE incident_id=? FOR UPDATE", RowMapper { rs, _ -> rs.getString(1) }, id).firstOrNull() ?: missing()
+        val note = timeline(id, admin, "NOTE", text, emptyMap<String, Any>())
+        if (status == "RECOVERED")
+            jdbc.update("UPDATE ops.incidents SET retain_until=GREATEST(COALESCE(retain_until,CURRENT_TIMESTAMP),CURRENT_TIMESTAMP+INTERVAL '1 year') WHERE incident_id=?", id)
+        return NoteData(note)
+    }
+
+    /** 행을 잠그고 (상태, 공지 상태)를 돌려준다. 없으면 404, 종료했으면 409. */
+    private fun lockOpen(id: UUID): Pair<String, String> {
+        val row = jdbc.query("SELECT status,notice_status FROM ops.incidents WHERE incident_id=? FOR UPDATE", RowMapper { rs, _ -> rs.getString(1) to rs.getString(2) }, id).firstOrNull() ?: missing()
+        if (row.first == "RECOVERED") throw ApiProblem(HttpStatus.CONFLICT, "ADMIN_INCIDENT_CLOSED", "종료된 장애입니다")
+        return row
+    }
+
+    private fun notes(id: UUID): List<IncidentNote> = jdbc.query(
+        "SELECT entry_id,text,created_at FROM ops.incident_timeline WHERE incident_id=? AND type='NOTE' ORDER BY created_at,entry_id",
+        RowMapper { rs, _ -> IncidentNote(rs.getObject(1, UUID::class.java), rs.getString(2), rs.getTimestamp(3).toInstant()) }, id,
+    )
+
     private fun read(id: UUID): IncidentData {
         val details = jdbc.query(
             "SELECT * FROM ops.incidents WHERE incident_id=?",
@@ -144,8 +214,7 @@ class IncidentWrites(private val jdbc: JdbcTemplate, private val mapper: ObjectM
             }, id,
         ).firstOrNull() ?: missing()
         val features = jdbc.query("SELECT feature FROM ops.incident_features WHERE incident_id=? ORDER BY feature", RowMapper { rs, _ -> rs.getString(1) }, id)
-        val notes = jdbc.query("SELECT entry_id,text,created_at FROM ops.incident_timeline WHERE incident_id=? AND type='NOTE' ORDER BY created_at,entry_id", RowMapper { rs, _ -> IncidentNote(rs.getObject(1, UUID::class.java), rs.getString(2), rs.getTimestamp(3).toInstant()) }, id)
-        return IncidentData(details.copy(features = features, notes = notes))
+        return IncidentData(details.copy(features = features, notes = notes(id)))
     }
 
     private fun replaceFeatures(id: UUID, features: List<String>) {
@@ -153,9 +222,14 @@ class IncidentWrites(private val jdbc: JdbcTemplate, private val mapper: ObjectM
         features.forEach { jdbc.update("INSERT INTO ops.incident_features (incident_id,feature) VALUES (?,?)", id, it) }
     }
 
-    private fun timeline(id: UUID, admin: UUID, type: String, text: String, details: Any) {
-        jdbc.update("INSERT INTO ops.incident_timeline (entry_id,incident_id,type,author_user_id,author_ref,text,details) VALUES (?,?,?,?,?,?,?::jsonb)",
-            UUID.randomUUID(), id, type, admin, admin.toString(), text, mapper.writeValueAsString(details))
+    private fun timeline(id: UUID, admin: UUID, type: String, text: String, details: Any): IncidentNote {
+        val entry = UUID.randomUUID()
+        // 한 요청에서 상태 이력과 메모를 같이 남겨도 순서가 지켜지도록 트랜잭션 시작 시각 대신 실제 시각을 쓴다.
+        val createdAt = jdbc.queryForObject(
+            "INSERT INTO ops.incident_timeline (entry_id,incident_id,type,author_user_id,author_ref,text,details,created_at) VALUES (?,?,?,?,?,?,?::jsonb,clock_timestamp()) RETURNING created_at",
+            Timestamp::class.java, entry, id, type, admin, admin.toString(), text, mapper.writeValueAsString(details),
+        )!!
+        return IncidentNote(entry, text, createdAt.toInstant())
     }
 
     private fun stamp(value: Instant?): Timestamp? = value?.let(Timestamp::from)
