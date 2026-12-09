@@ -189,6 +189,18 @@ class IncidentWrites(private val jdbc: JdbcTemplate, private val mapper: ObjectM
         return NoteData(note)
     }
 
+    /** API-OPS-004. 알림 하나는 장애 하나에만 붙는다. 같은 연결을 다시 보내면 그대로 성공한다. 잠금 순서는 등록과 같이 알림 → 장애. */
+    @Transactional
+    fun linkAlert(admin: UUID, alert: UUID, id: UUID) {
+        val linked = jdbc.query("SELECT incident_id FROM ops.alerts WHERE alert_id=? FOR UPDATE", RowMapper { rs, _ -> rs.getObject(1, UUID::class.java) }, alert)
+        if (linked.isEmpty()) missing()
+        lockOpen(id)
+        if (linked[0] == id) return
+        if (linked[0] != null) throw ApiProblem(HttpStatus.CONFLICT, "ADMIN_ALERT_ALREADY_LINKED", "이미 연결된 알림입니다")
+        jdbc.update("UPDATE ops.alerts SET incident_id=?,last_updated_at=CURRENT_TIMESTAMP WHERE alert_id=?", id, alert)
+        timeline(id, admin, "LINK", "알림 연결", mapOf("alertId" to alert.toString()))
+    }
+
     /** 행을 잠그고 (상태, 공지 상태)를 돌려준다. 없으면 404, 종료했으면 409. */
     private fun lockOpen(id: UUID): Pair<String, String> {
         val row = jdbc.query("SELECT status,notice_status FROM ops.incidents WHERE incident_id=? FOR UPDATE", RowMapper { rs, _ -> rs.getString(1) to rs.getString(2) }, id).firstOrNull() ?: missing()

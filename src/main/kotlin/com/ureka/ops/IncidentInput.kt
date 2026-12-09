@@ -22,6 +22,7 @@ data class IncidentInput(
 
 data class StatusInput(val status: String, val note: String?)
 data class RecoveryInput(val recoveredAt: Instant, val note: String)
+data class ReviewInput(val status: String, val reason: String?)
 
 /** JSON의 숫자/boolean을 문자열로 바꾸지 않고 공통 Validation 기준을 적용한다. */
 object IncidentInputs {
@@ -99,6 +100,24 @@ object IncidentInputs {
     fun parseNote(body: JsonNode): String {
         only(body, setOf("text"))
         return text(body["text"] ?: invalid("text", "REQUIRED"), "text", 1, 2000, true)
+    }
+
+    /** API-OPS-003. 확인 완료(REVIEWED)로 닫을 때는 사유가 꼭 있어야 한다. */
+    fun parseReview(body: JsonNode): ReviewInput {
+        only(body, setOf("status", "reason"))
+        val status = body["status"] ?: invalid("status", "REQUIRED")
+        if (!status.isTextual || status.textValue() !in setOf("IN_REVIEW", "REVIEWED")) invalid("status")
+        val reason = body["reason"]?.let { text(it, "reason", 1, 2000, true) }
+        if (status.textValue() == "REVIEWED" && reason == null) invalid("reason", "REQUIRED")
+        return ReviewInput(status.textValue(), reason)
+    }
+
+    /** API-OPS-004. */
+    fun parseLink(body: JsonNode): UUID {
+        only(body, setOf("incidentId"))
+        val node = body["incidentId"] ?: invalid("incidentId", "REQUIRED")
+        if (!node.isTextual) invalid("incidentId")
+        return id(node.textValue(), "incidentId")
     }
 
     private fun only(body: JsonNode, allowed: Set<String>) {
