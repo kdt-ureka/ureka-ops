@@ -8,7 +8,8 @@ import java.time.OffsetDateTime
 import java.util.UUID
 
 data class InputDetail(val field: String, val reason: String)
-data class NoticeInput(val message: String?, val active: Boolean)
+/** status는 안내 현황 4가지(UNKNOWN·NONE·ACTIVE·ENDED)를 직접 고를 때만 온다. 없으면 active로 정한다. */
+data class NoticeInput(val message: String?, val active: Boolean, val status: String? = null)
 data class IncidentInput(
     val fields: Set<String>,
     val title: String? = null,
@@ -21,13 +22,14 @@ data class IncidentInput(
 )
 
 data class StatusInput(val status: String, val note: String?)
-data class RecoveryInput(val recoveredAt: Instant, val note: String)
+data class RecoveryInput(val recoveredAt: Instant, val note: String, val noticeStatus: String? = null)
 data class ReviewInput(val status: String, val reason: String?)
 
 /** JSON의 숫자/boolean을 문자열로 바꾸지 않고 공통 Validation 기준을 적용한다. */
 object IncidentInputs {
     private val editable = setOf("title", "features", "impact", "occurredAt", "expectedRecoveryAt", "userNotice")
     private val features = setOf("SYSTEM_REC", "CUSTOM_REC_CHAT", "CUSTOM_PERSONA_CREATE", "CHAT_HISTORY", "SEARCH", "SYSTEM_CHAT", "AUTH")
+    private val noticeStatuses = setOf("UNKNOWN", "NONE", "ACTIVE", "ENDED")
     private val uuid = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
     fun invalid(field: String, reason: String = "INVALID_FORMAT"): Nothing =
@@ -57,12 +59,16 @@ object IncidentInputs {
         val notice = if ("userNotice" in names) {
             val node = body["userNotice"]
             if (!node.isObject) invalid("userNotice")
-            node.fieldNames().asSequence().firstOrNull { it !in setOf("message", "active") }?.let { invalid("userNotice.$it", "UNKNOWN_FIELD") }
-            if (node["active"]?.isBoolean != true) invalid("userNotice.active")
-            val active = node["active"].booleanValue()
+            node.fieldNames().asSequence().firstOrNull { it !in setOf("message", "active", "status") }?.let { invalid("userNotice.$it", "UNKNOWN_FIELD") }
+            // active(켜짐/꺼짐)나 status(4가지) 중 하나는 있어야 한다. 둘 다 오면 서로 맞아야 한다.
+            val status = node["status"]?.let { if (!it.isTextual || it.textValue() !in noticeStatuses) invalid("userNotice.status") else it.textValue() }
+            if (node.has("active") && !node["active"].isBoolean) invalid("userNotice.active")
+            if (!node.has("active") && status == null) invalid("userNotice.active", "REQUIRED")
+            val active = node["active"]?.booleanValue() ?: (status == "ACTIVE")
+            if (status != null && active != (status == "ACTIVE")) invalid("userNotice.status", "MISMATCH")
             val message = node["message"]?.let { text(it, "userNotice.message", if (active) 1 else 0, 500, true) }
             if (active && message.isNullOrEmpty()) invalid("userNotice.message", "REQUIRED")
-            NoticeInput(message, active)
+            NoticeInput(message, active, status)
         } else null
         val alerts = if ("alertIds" in names) {
             val array = body["alertIds"]
@@ -90,10 +96,14 @@ object IncidentInputs {
 
     /** API-OPS-011. 복구 확인 시각은 서버의 현재 시각보다 뒤일 수 없다. */
     fun parseRecovery(body: JsonNode, now: Instant): RecoveryInput {
-        only(body, setOf("recoveredAt", "note"))
+        only(body, setOf("recoveredAt", "note", "noticeStatus"))
+        // 종료 뒤에는 장애 내용을 고칠 수 없다. "안내 중"으로 닫으면 사용자 화면 공지를 끌 방법이 없어 받지 않는다.
+        val noticeStatus = body["noticeStatus"]?.let {
+            if (!it.isTextual || it.textValue() !in noticeStatuses - "ACTIVE") invalid("noticeStatus") else it.textValue()
+        }
         val recoveredAt = time(body["recoveredAt"] ?: invalid("recoveredAt", "REQUIRED"), "recoveredAt") ?: invalid("recoveredAt", "REQUIRED")
         if (recoveredAt.isAfter(now)) invalid("recoveredAt", "FUTURE")
-        return RecoveryInput(recoveredAt, text(body["note"] ?: invalid("note", "REQUIRED"), "note", 1, 2000, true))
+        return RecoveryInput(recoveredAt, text(body["note"] ?: invalid("note", "REQUIRED"), "note", 1, 2000, true), noticeStatus)
     }
 
     /** API-OPS-012. */

@@ -191,4 +191,81 @@ class AlertsTest {
         assertEquals("UNREVIEWED", column("review_status", id))
         assertNull(column("incident_id", id))
     }
+
+    // 아래는 피그마 "관리자 콘솔" 화면에 보이는 칸을 응답이 채워 주는지 본다.
+
+    @Test fun `alert list and detail carry the title and the numbers the alert screen shows`() {
+        val old = alert("CHAT_HISTORY", "UNKNOWN", 30); val new = alert("SEARCH", "FIRING", 0)
+        review(new, mapOf("status" to "IN_REVIEW")).andExpect(status().isOk)
+        list("?reviewStatus=IN_REVIEW").andExpect(status().isOk).andExpect(jsonPath("$.data.items.length()").value(1))
+            .andExpect(jsonPath("$.data.items[0].title").value("알림")).andExpect(jsonPath("$.data.items[0].lastUpdatedAt").exists())
+            // 숫자는 거르는 조건과 상관없이 전체를 센다.
+            .andExpect(jsonPath("$.data.counts.total").value(2)).andExpect(jsonPath("$.data.counts.unreviewed").value(1))
+            .andExpect(jsonPath("$.data.counts.inReview").value(1)).andExpect(jsonPath("$.data.counts.reviewed").value(0))
+            .andExpect(jsonPath("$.data.counts.unknownSignal").value(1)).andExpect(jsonPath("$.data.counts.oldestUnreviewedAt").exists())
+        call(get("/api/admin/v1/alerts/$new")).andExpect(status().isOk).andExpect(jsonPath("$.data.alert.title").value("알림"))
+            .andExpect(jsonPath("$.data.alert.environment").value("test")).andExpect(jsonPath("$.data.alert.evidenceSummary").value("확인 필요"))
+            .andExpect(jsonPath("$.data.alert.lastUpdatedAt").exists()).andExpect(jsonPath("$.data.alert.reviewer").value(adminId.toString()))
+        call(get("/api/admin/v1/alerts/$old")).andExpect(jsonPath("$.data.alert.reviewer").value(null))
+        clean()
+        list().andExpect(jsonPath("$.data.counts.total").value(0)).andExpect(jsonPath("$.data.counts.oldestUnreviewedAt").value(null))
+    }
+
+    @Test fun `incident list carries features times tab numbers and the resolved alert mark`() {
+        val open = create(); val quiet = create(); val bare = create()
+        val firing = alert("SEARCH", "FIRING"); val resolved = alert("SEARCH", "RESOLVED")
+        link(firing, open).andExpect(status().isOk); link(resolved, quiet).andExpect(status().isOk)
+        val items = mapper.readTree(call(get("/api/admin/v1/incidents")).andExpect(status().isOk)
+            .andExpect(jsonPath("$.data.counts.total").value(3)).andExpect(jsonPath("$.data.counts.checking").value(3))
+            .andExpect(jsonPath("$.data.counts.responding").value(0)).andExpect(jsonPath("$.data.counts.recovered").value(0))
+            .andReturn().response.contentAsString)["data"]["items"].associateBy { it["incidentId"].asText() }
+        assertEquals("CUSTOM_REC_CHAT", items[open]!!["features"][0].asText())
+        assertTrue(items[open]!!.has("createdAt") && items[open]!!.has("updatedAt"))
+        // 연결한 알림이 아직 울리면 표시하지 않고, 모두 해제됐을 때만 표시한다.
+        assertFalse(items[open]!!["linkedAlertsResolved"].asBoolean())
+        assertTrue(items[quiet]!!["linkedAlertsResolved"].asBoolean())
+        assertEquals(1, items[open]!!["linkedAlertCount"].asInt())
+        assertEquals(0, items[bare]!!["linkedAlertCount"].asInt())
+    }
+
+    @Test fun `incident detail carries linked alerts the change history and the four notice states`() {
+        val incident = create(); val id = alert()
+        link(id, incident).andExpect(status().isOk)
+        call(post("/api/admin/v1/incidents/$incident/notes"), mapOf("text" to "원인 확인 시작")).andExpect(status().isCreated)
+        call(get("/api/admin/v1/incidents/$incident")).andExpect(status().isOk)
+            .andExpect(jsonPath("$.data.incident.noticeStatus").value("NONE")).andExpect(jsonPath("$.data.incident.createdAt").exists())
+            .andExpect(jsonPath("$.data.incident.updatedAt").exists()).andExpect(jsonPath("$.data.incident.recoveryNote").value(null))
+            .andExpect(jsonPath("$.data.incident.alerts.length()").value(1)).andExpect(jsonPath("$.data.incident.alerts[0].alertId").value(id))
+            .andExpect(jsonPath("$.data.incident.alerts[0].title").value("알림")).andExpect(jsonPath("$.data.incident.alerts[0].detectionStatus").value("FIRING"))
+            // 최근 일이 위: 메모 → 알림 연결 → 등록
+            .andExpect(jsonPath("$.data.incident.timeline.length()").value(3)).andExpect(jsonPath("$.data.incident.timeline[0].type").value("NOTE"))
+            .andExpect(jsonPath("$.data.incident.timeline[0].text").value("원인 확인 시작")).andExpect(jsonPath("$.data.incident.timeline[1].type").value("LINK"))
+            .andExpect(jsonPath("$.data.incident.timeline[2].type").value("STATUS")).andExpect(jsonPath("$.data.incident.timeline[0].author").value(adminId.toString()))
+        // 안내 현황 4가지를 직접 고른다.
+        call(patch("/api/admin/v1/incidents/$incident"), mapOf("userNotice" to mapOf("status" to "UNKNOWN"))).andExpect(status().isOk)
+            .andExpect(jsonPath("$.data.incident.noticeStatus").value("UNKNOWN"))
+        call(patch("/api/admin/v1/incidents/$incident"), mapOf("userNotice" to mapOf("status" to "ACTIVE", "message" to "점검 중입니다"))).andExpect(status().isOk)
+            .andExpect(jsonPath("$.data.incident.noticeStatus").value("ACTIVE")).andExpect(jsonPath("$.data.incident.userNotice.active").value(true))
+        for (bad in listOf(mapOf("status" to "ACTIVE"), mapOf("status" to "DONE"), mapOf("status" to "ENDED", "active" to true), mapOf("message" to "글만")))
+            call(patch("/api/admin/v1/incidents/$incident"), mapOf("userNotice" to bad)).andExpect(status().isBadRequest)
+                .andExpect(jsonPath("$.error.code").value("COMMON_INVALID_INPUT"))
+        assertEquals("ACTIVE", jdbc.queryForObject("SELECT notice_status FROM ops.incidents WHERE incident_id=?::uuid", String::class.java, incident))
+    }
+
+    @Test fun `recovery writes the notice state the operator picked and refuses to close with a live notice`() {
+        fun recover(incident: String, notice: String?) = call(post("/api/admin/v1/incidents/$incident/recovery"),
+            listOfNotNull("recoveredAt" to "2026-11-13T12:30:00+09:00", "note" to "정상 응답 확인", notice?.let { "noticeStatus" to it }).toMap())
+        fun notice(incident: String) = jdbc.queryForObject("SELECT notice_status FROM ops.incidents WHERE incident_id=?::uuid", String::class.java, incident)
+        val picked = create(notice = true)
+        for (bad in listOf("ACTIVE", "DONE")) recover(picked, bad).andExpect(status().isBadRequest).andExpect(jsonPath("$.error.code").value("COMMON_INVALID_INPUT"))
+        assertEquals("ACTIVE", notice(picked))
+        recover(picked, "NONE").andExpect(status().isOk)
+        assertEquals("NONE", notice(picked))
+        call(get("/api/admin/v1/incidents/$picked")).andExpect(jsonPath("$.data.incident.recoveryNote").value("정상 응답 확인"))
+            .andExpect(jsonPath("$.data.incident.status").value("RECOVERED"))
+        // 고르지 않으면 예전처럼 켜 둔 공지를 같이 끝낸다.
+        val auto = create(notice = true)
+        recover(auto, null).andExpect(status().isOk)
+        assertEquals("ENDED", notice(auto))
+    }
 }

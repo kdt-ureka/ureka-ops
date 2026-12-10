@@ -22,11 +22,15 @@ import java.util.UUID
 data class AlertSummary(
     val alertId: UUID, val feature: String, val detectionStatus: String, val reviewStatus: String,
     val incidentId: UUID?, val firedAt: Instant, val resolvedAt: Instant?,
+    val title: String, val lastUpdatedAt: Instant,
 )
-data class AlertPage(val items: List<AlertSummary>, val nextCursor: String?)
+/** 화면 위쪽 숫자와 탭 숫자. 목록의 거르는 조건과 상관없이 전체 알림을 센다. */
+data class AlertCounts(val total: Int, val unreviewed: Int, val inReview: Int, val reviewed: Int, val unknownSignal: Int, val oldestUnreviewedAt: Instant?)
+data class AlertPage(val items: List<AlertSummary>, val nextCursor: String?, val counts: AlertCounts)
 data class AlertDetail(
     val alertId: UUID, val fingerprint: String, val feature: String, val detectionStatus: String, val reviewStatus: String,
     val reason: String?, val incidentId: UUID?, val firedAt: Instant, val resolvedAt: Instant?,
+    val title: String, val environment: String, val evidenceSummary: String, val lastUpdatedAt: Instant, val reviewer: String?,
 )
 data class AlertData(val alert: AlertDetail)
 data class AlertReview(val alertId: UUID, val reviewStatus: String, val reason: String?, val incidentId: UUID?)
@@ -73,7 +77,10 @@ class AlertsController(private val jdbc: JdbcTemplate, private val incidents: In
         val page = rows.take(size)
         val next = if (rows.size > size) page.last().let { encodeCursor(it.firedAt, it.alertId) } else null
         return DataResponse(
-            AlertPage(page.map { AlertSummary(it.alertId, it.feature, it.detectionStatus, it.reviewStatus, it.incidentId, it.firedAt, it.resolvedAt) }, next),
+            AlertPage(
+                page.map { AlertSummary(it.alertId, it.feature, it.detectionStatus, it.reviewStatus, it.incidentId, it.firedAt, it.resolvedAt, it.title, it.lastUpdatedAt) },
+                next, counts(),
+            ),
             ResponseMeta(requestId(request)),
         )
     }
@@ -117,7 +124,16 @@ class AlertsController(private val jdbc: JdbcTemplate, private val incidents: In
         rs.getObject("alert_id", UUID::class.java), rs.getString("fingerprint"), rs.getString("feature"),
         rs.getString("detection_status"), rs.getString("review_status"), rs.getString("review_note"),
         rs.getObject("incident_id", UUID::class.java), rs.getTimestamp("first_detected_at").toInstant(), rs.getTimestamp("signal_ends_at")?.toInstant(),
+        rs.getString("title"), rs.getString("environment"), rs.getString("evidence_summary"),
+        rs.getTimestamp("last_updated_at").toInstant(), rs.getString("reviewer_ref"),
     )
+
+    private fun counts(): AlertCounts = jdbc.query(
+        """SELECT count(*), count(*) FILTER (WHERE review_status='UNREVIEWED'), count(*) FILTER (WHERE review_status='IN_REVIEW'),
+            count(*) FILTER (WHERE review_status='REVIEWED'), count(*) FILTER (WHERE detection_status='UNKNOWN'),
+            min(first_detected_at) FILTER (WHERE review_status='UNREVIEWED') FROM ops.alerts""",
+        RowMapper { rs, _ -> AlertCounts(rs.getInt(1), rs.getInt(2), rs.getInt(3), rs.getInt(4), rs.getInt(5), rs.getTimestamp(6)?.toInstant()) },
+    ).first()
 
     private fun missing(): Nothing = throw ApiProblem(HttpStatus.NOT_FOUND, "COMMON_NOT_FOUND", "찾을 수 없습니다")
     private fun pathId(value: String): UUID = try { IncidentInputs.id(value, "alertId") } catch (_: ApiProblem) { missing() }

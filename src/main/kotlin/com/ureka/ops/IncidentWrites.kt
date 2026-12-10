@@ -24,10 +24,20 @@ import java.util.UUID
 
 data class UserNotice(val message: String, val active: Boolean)
 data class IncidentNote(val noteId: UUID, val text: String, val createdAt: Instant)
+/** 장애에 연결한 알림 한 줄. */
+data class LinkedAlert(
+    val alertId: UUID, val title: String, val feature: String, val detectionStatus: String, val reviewStatus: String,
+    val firedAt: Instant, val resolvedAt: Instant?,
+)
+/** 변경 이력 한 줄. type은 NOTE(메모)·STATUS(등록, 대응 상황)·EDIT(내용 수정)·LINK(알림 연결). */
+data class TimelineEntry(val entryId: UUID, val type: String, val author: String, val text: String, val createdAt: Instant)
+// 새 칸에 기본값을 둔 이유: 장애 등록의 중복 요청 응답은 DB에 저장해 둔 예전 모양을 다시 읽는다.
 data class IncidentDetail(
     val incidentId: UUID, val title: String, val features: List<String>, val impact: String,
     val status: String, val occurredAt: Instant?, val expectedRecoveryAt: Instant?, val recoveredAt: Instant?,
     val userNotice: UserNotice?, val notes: List<IncidentNote>,
+    val noticeStatus: String? = null, val createdAt: Instant? = null, val updatedAt: Instant? = null,
+    val recoveryNote: String? = null, val alerts: List<LinkedAlert> = emptyList(), val timeline: List<TimelineEntry> = emptyList(),
 )
 data class IncidentData(val incident: IncidentDetail)
 data class IncidentProgress(val incidentId: UUID, val status: String, val notes: List<IncidentNote>)
@@ -104,7 +114,7 @@ class IncidentWrites(private val jdbc: JdbcTemplate, private val mapper: ObjectM
         jdbc.update(
             """INSERT INTO ops.incidents (incident_id,title,impact,occurred_at,expected_recovery_at,notice_status,notice_message)
                 VALUES (?,?,?,?,?,?,?)""", id, input.title, input.impact, stamp(input.occurredAt), stamp(input.expectedRecoveryAt),
-            if (input.userNotice?.active == true) "ACTIVE" else "NONE", input.userNotice?.message,
+            input.userNotice?.status ?: if (input.userNotice?.active == true) "ACTIVE" else "NONE", input.userNotice?.message,
         )
         replaceFeatures(id, input.features!!)
         timeline(id, admin, "STATUS", "장애 등록", mapOf("status" to "CHECKING"))
@@ -139,7 +149,7 @@ class IncidentWrites(private val jdbc: JdbcTemplate, private val mapper: ObjectM
         if ("expectedRecoveryAt" in input.fields) put("expected_recovery_at", stamp(input.expectedRecoveryAt))
         input.userNotice?.let { notice ->
             put("notice_message", notice.message)
-            put("notice_status", if (notice.active) "ACTIVE" else if (row.second in setOf("ACTIVE", "ENDED")) "ENDED" else "NONE")
+            put("notice_status", notice.status ?: if (notice.active) "ACTIVE" else if (row.second in setOf("ACTIVE", "ENDED")) "ENDED" else "NONE")
         }
         // features만 바뀌어도 서버 갱신 시각과 변경 이력을 남긴다.
         sets += "updated_at=CURRENT_TIMESTAMP"
@@ -162,18 +172,21 @@ class IncidentWrites(private val jdbc: JdbcTemplate, private val mapper: ObjectM
         return IncidentProgressData(IncidentProgress(id, input.status, notes(id)))
     }
 
-    /** API-OPS-011. 종료는 여기서만 한다. 종료하면 수정(009)이 막히므로 켜 둔 공지는 같이 끝낸다. */
+    /**
+     * API-OPS-011. 종료는 여기서만 한다.
+     * 안내 현황(noticeStatus)을 같이 보내면 그 값으로 적는다. 안 보내면, 종료 뒤에는 수정(009)이 막히므로 켜 둔 공지를 같이 끝낸다.
+     */
     @Transactional
     fun recover(admin: UUID, id: UUID, input: RecoveryInput): IncidentRecoveryData {
         val (current, notice) = lockOpen(id)
         jdbc.update(
             """UPDATE ops.incidents SET status='RECOVERED',recovered_at=?,recovery_note=?,confirmed_by_user_id=?,confirmed_by_ref=?,
                 closed_recorded_at=CURRENT_TIMESTAMP,retain_until=CURRENT_TIMESTAMP+INTERVAL '1 year',
-                notice_status=CASE WHEN notice_status='ACTIVE' THEN 'ENDED' ELSE notice_status END,updated_at=CURRENT_TIMESTAMP
-                WHERE incident_id=?""", stamp(input.recoveredAt), input.note, admin, admin.toString(), id,
+                notice_status=COALESCE(?,CASE WHEN notice_status='ACTIVE' THEN 'ENDED' ELSE notice_status END),updated_at=CURRENT_TIMESTAMP
+                WHERE incident_id=?""", stamp(input.recoveredAt), input.note, admin, admin.toString(), input.noticeStatus, id,
         )
         timeline(id, admin, "STATUS", "복구 확인", mapOf(
-            "from" to current, "to" to "RECOVERED", "recoveredAt" to input.recoveredAt.toString(), "noticeEnded" to (notice == "ACTIVE"),
+            "from" to current, "to" to "RECOVERED", "recoveredAt" to input.recoveredAt.toString(), "noticeEnded" to (notice == "ACTIVE"), "noticeStatus" to (input.noticeStatus ?: if (notice == "ACTIVE") "ENDED" else notice),
         ))
         timeline(id, admin, "NOTE", input.note, emptyMap<String, Any>())
         return IncidentRecoveryData(IncidentRecovery(id, "RECOVERED", input.recoveredAt))
@@ -222,11 +235,27 @@ class IncidentWrites(private val jdbc: JdbcTemplate, private val mapper: ObjectM
                     rs.getTimestamp("occurred_at")?.toInstant(), rs.getTimestamp("expected_recovery_at")?.toInstant(), rs.getTimestamp("recovered_at")?.toInstant(),
                     if (rs.getString("notice_message") == null && rs.getString("notice_status") in setOf("UNKNOWN", "NONE")) null
                     else UserNotice(rs.getString("notice_message") ?: "", rs.getString("notice_status") == "ACTIVE"), emptyList(),
+                    rs.getString("notice_status"), rs.getTimestamp("created_at").toInstant(), rs.getTimestamp("updated_at").toInstant(),
+                    rs.getString("recovery_note"),
                 )
             }, id,
         ).firstOrNull() ?: missing()
         val features = jdbc.query("SELECT feature FROM ops.incident_features WHERE incident_id=? ORDER BY feature", RowMapper { rs, _ -> rs.getString(1) }, id)
-        return IncidentData(details.copy(features = features, notes = notes(id)))
+        val alerts = jdbc.query(
+            "SELECT alert_id,title,feature,detection_status,review_status,first_detected_at,signal_ends_at FROM ops.alerts WHERE incident_id=? ORDER BY first_detected_at DESC,alert_id DESC",
+            RowMapper { rs, _ ->
+                LinkedAlert(
+                    rs.getObject(1, UUID::class.java), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5),
+                    rs.getTimestamp(6).toInstant(), rs.getTimestamp(7)?.toInstant(),
+                )
+            }, id,
+        )
+        // 최근 일이 위로 온다.
+        val timeline = jdbc.query(
+            "SELECT entry_id,type,author_ref,text,created_at FROM ops.incident_timeline WHERE incident_id=? ORDER BY created_at DESC,entry_id DESC",
+            RowMapper { rs, _ -> TimelineEntry(rs.getObject(1, UUID::class.java), rs.getString(2), rs.getString(3), rs.getString(4), rs.getTimestamp(5).toInstant()) }, id,
+        )
+        return IncidentData(details.copy(features = features, notes = notes(id), alerts = alerts, timeline = timeline))
     }
 
     private fun replaceFeatures(id: UUID, features: List<String>) {

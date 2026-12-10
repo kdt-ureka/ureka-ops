@@ -24,9 +24,18 @@ data class IncidentSummary(
     val status: String,
     val occurredAt: Instant?,
     val recoveredAt: Instant?,
+    val features: List<String>,
+    val createdAt: Instant,
+    val updatedAt: Instant,
+    /** 진행 중인 장애인데 연결한 알림이 모두 해제된 경우 true. 화면의 "연결 알림 감지 해제됨" 표시에 쓴다. */
+    val linkedAlertsResolved: Boolean,
+    /** 이 장애에 연결한 알림 개수. "기존 장애에 연결" 창의 "연결 알림 1건"에 쓴다. */
+    val linkedAlertCount: Int,
 )
 
-data class IncidentPage(val items: List<IncidentSummary>, val nextCursor: String?)
+/** 탭 숫자. 목록의 거르는 조건과 상관없이 전체 장애를 센다. */
+data class IncidentCounts(val total: Int, val checking: Int, val responding: Int, val recovered: Int)
+data class IncidentPage(val items: List<IncidentSummary>, val nextCursor: String?, val counts: IncidentCounts)
 data class ResponseMeta(val requestId: String)
 data class DataResponse<T>(val data: T, val meta: ResponseMeta)
 data class ErrorBody(val code: String, val message: String, val details: List<Any> = emptyList())
@@ -78,7 +87,14 @@ class IncidentsController(private val jdbc: JdbcTemplate) {
             throw ApiProblem(HttpStatus.BAD_REQUEST, "COMMON_INVALID_INPUT", "입력값을 확인해 주세요")
         val after = cursor?.let(::decodeCursor)
         val sql = buildString {
-            append("SELECT incident_id, title, status, occurred_at, recovered_at, created_at FROM ops.incidents WHERE 1=1")
+            append(
+                """SELECT incident_id, title, status, occurred_at, recovered_at, created_at, updated_at,
+                    (SELECT string_agg(f.feature, ',' ORDER BY f.feature) FROM ops.incident_features f WHERE f.incident_id = i.incident_id) AS features,
+                    (status <> 'RECOVERED' AND EXISTS (SELECT 1 FROM ops.alerts a WHERE a.incident_id = i.incident_id)
+                        AND NOT EXISTS (SELECT 1 FROM ops.alerts a WHERE a.incident_id = i.incident_id AND a.detection_status <> 'RESOLVED')) AS alerts_resolved,
+                    (SELECT count(*) FROM ops.alerts a WHERE a.incident_id = i.incident_id) AS alert_count
+                    FROM ops.incidents i WHERE 1=1"""
+            )
             if (status != null) append(" AND status = ?")
             if (after != null) append(" AND (created_at, incident_id) < (?, ?)")
             append(" ORDER BY created_at DESC, incident_id DESC LIMIT ?")
@@ -96,13 +112,20 @@ class IncidentsController(private val jdbc: JdbcTemplate) {
                 IncidentSummary(
                     rs.getObject("incident_id", UUID::class.java), rs.getString("title"), rs.getString("status"),
                     rs.getTimestamp("occurred_at")?.toInstant(), rs.getTimestamp("recovered_at")?.toInstant(),
+                    rs.getString("features")?.split(',') ?: emptyList(),
+                    rs.getTimestamp("created_at").toInstant(), rs.getTimestamp("updated_at").toInstant(), rs.getBoolean("alerts_resolved"), rs.getInt("alert_count"),
                 ),
                 rs.getTimestamp("created_at").toInstant(),
             )
         })
         val page = rows.take(size)
         val next = if (rows.size > size) page.last().let { encodeCursor(Cursor(it.createdAt, it.summary.incidentId)) } else null
-        return DataResponse(IncidentPage(page.map(Row::summary), next), ResponseMeta(requestId(request)))
+        val counts = jdbc.query(
+            """SELECT count(*), count(*) FILTER (WHERE status='CHECKING'), count(*) FILTER (WHERE status='RESPONDING'),
+                count(*) FILTER (WHERE status='RECOVERED') FROM ops.incidents""",
+            RowMapper { rs, _ -> IncidentCounts(rs.getInt(1), rs.getInt(2), rs.getInt(3), rs.getInt(4)) },
+        ).first()
+        return DataResponse(IncidentPage(page.map(Row::summary), next, counts), ResponseMeta(requestId(request)))
     }
 
     private fun encodeCursor(cursor: Cursor): String = Base64.getUrlEncoder().withoutPadding().encodeToString(
