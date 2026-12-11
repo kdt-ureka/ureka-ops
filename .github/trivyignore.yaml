@@ -19,14 +19,16 @@
 #       - pkg:maven/org.example/example-lib
 # 2026-11-09 송준혁 승인. Trivy는 GHSA 기준 CRITICAL로 표시하지만 고친 OSS 버전은 Spring Framework 7.0.9(Boot 4)뿐이다.
 # 뷰 렌더링(XsltView 등)이나 SSE view fragment를 도입하면 즉시 재검토하고, 지원되는 수정판이나 Boot 전환 시 지운다.
+# 2026-12-11 기한 연장(김규진). 두 조건이 지금 코드에도 없는 것을 다시 확인했다. ureka-content와 같은 날짜로 맞춘다.
+# 송준혁 휴가 중이라 복귀 후 확인을 받는다. 그 사이 Boot 3용 수정판이 나왔으면 버전을 올리고 이 항목을 지운다.
 vulnerabilities:
   - id: CVE-2026-47884
     statement: "Spring 자체 평가 MEDIUM. 조건(XsltView 사용 + /** 매핑 뷰 렌더링 + 뷰 이름 미지정)에 해당하지 않음: XsltView·ViewResolver·ModelAndView·뷰 템플릿 없음, 컨트롤러는 REST와 @ResponseBody뿐(11/09 코드 확인). 담당 송준혁, kdt-ureka/ureka-ops#14, 재검토 2026-12-02"
-    expired_at: 2026-12-09
+    expired_at: 2026-12-23
     purls:
       - pkg:maven/org.springframework/spring-webmvc
   - id: CVE-2026-47890
     statement: "Spring 자체 평가 LOW. 조건(SSE로 view fragment 전송 + 공격자가 스트림 데이터 제어)에 해당하지 않음: SseEmitter·ResponseBodyEmitter·FragmentsRendering·뷰 템플릿 없음(11/09 코드 확인). 담당 송준혁, kdt-ureka/ureka-ops#14, 재검토 2026-12-02"
-    expired_at: 2026-12-09
+    expired_at: 2026-12-23
     purls:
       - pkg:maven/org.springframework/spring-webmvc
