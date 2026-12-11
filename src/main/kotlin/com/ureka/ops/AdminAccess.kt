@@ -71,7 +71,9 @@ class AdminAccess(
         val roles = raw["roles"] as? List<*>
         if (roles == null || !roles.all { it is String } || "ADMIN" !in roles)
             return reject(response, request, HttpStatus.FORBIDDEN, "AUTH_FORBIDDEN", "권한이 없습니다")
-        request.setAttribute("ureka.adminUserId", UUID.fromString(subject))
+        // 관리자 토큰에는 username(관리자 아이디)이 있다. 없는 토큰(관리자 로그인 전에 발급된 것)은 번호로 대신한다.
+        val username = (raw["username"] as? String)?.takeIf { it.isNotBlank() && it.length <= 64 }
+        request.setAttribute("ureka.admin", Admin(UUID.fromString(subject), username ?: subject!!))
         return true
     }
 
@@ -86,6 +88,9 @@ class AdminAccess(
         return false
     }
 }
+
+/** id는 DB의 *_user_id 칸에, ref는 화면에 보일 "누가" 칸(*_ref)에 쓴다. */
+data class Admin(val id: UUID, val ref: String)
 
 @Configuration
 class AdminAccessConfiguration(private val adminAccess: AdminAccess) : WebMvcConfigurer {
