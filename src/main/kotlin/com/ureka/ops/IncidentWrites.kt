@@ -93,7 +93,7 @@ class IncidentWrites(private val jdbc: JdbcTemplate, private val mapper: ObjectM
     fun create(admin: Admin, key: UUID, input: IncidentInput): IncidentData {
         val keyHash = hash(key.toString())
         // 프로세스가 여러 개여도 같은 관리자·endpoint·키는 순서대로 처리한다.
-        jdbc.query("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", RowCallbackHandler { _ -> }, "$admin:$endpoint:$keyHash")
+        jdbc.query("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", RowCallbackHandler { _ -> }, "${admin.id}:$endpoint:$keyHash")
         val requestHash = hash(mapper.writeValueAsString(input))
         val cached = jdbc.query(
             "SELECT request_hash, response_snapshot::text FROM ops.idempotency_keys WHERE admin_user_id=? AND endpoint_key=? AND key_hash=? AND expires_at>CURRENT_TIMESTAMP FOR UPDATE",

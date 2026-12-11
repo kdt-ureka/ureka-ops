@@ -128,7 +128,7 @@ class IncidentWritesTest {
         val start = CountDownLatch(1)
         val pool = Executors.newFixedThreadPool(4)
         try {
-            val futures = (1..4).map { pool.submit(Callable { start.await(); service.create(Admin(adminId, "opsadmin01"), key, input).incident.incidentId }) }
+            val futures = (1..4).map { n -> pool.submit(Callable { start.await(); service.create(Admin(adminId, "ref$n"), key, input).incident.incidentId }) }
             start.countDown()
             assertEquals(1, futures.map { it.get(15, TimeUnit.SECONDS) }.toSet().size)
             for (table in listOf("incidents", "incident_features", "incident_timeline", "idempotency_keys"))
