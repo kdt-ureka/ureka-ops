@@ -47,11 +47,12 @@ class AlertsTest {
         }
     }
 
-    private fun token(roles: List<String> = listOf("ADMIN")): String {
+    private fun token(roles: List<String> = listOf("ADMIN"), username: String? = "opsadmin01"): String {
         val claims = JWTClaimsSet.Builder().issuer("ureka-auth").subject(adminId.toString())
             .issueTime(Date.from(Instant.now())).expirationTime(Date.from(Instant.now().plusSeconds(300)))
             .claim("typ", "access").claim("actor_id", UUID.randomUUID().toString())
-            .claim("fid", UUID.randomUUID().toString()).claim("roles", roles).build()
+            .claim("fid", UUID.randomUUID().toString()).claim("roles", roles)
+            .apply { if (username != null) claim("username", username) }.build()
         return SignedJWT(JWSHeader(JWSAlgorithm.RS256), claims).apply { sign(RSASSASigner(keys.private as RSAPrivateKey)) }.serialize()
     }
 
@@ -121,12 +122,24 @@ class AlertsTest {
             call(get("/api/admin/v1/alerts/$missing")).andExpect(status().isNotFound).andExpect(jsonPath("$.error.code").value("COMMON_NOT_FOUND"))
     }
 
+    @Test fun `a token without username still works and the reviewer falls back to the admin id`() {
+        val id = alert()
+        call(patch("/api/admin/v1/alerts/$id/review"), mapOf("status" to "IN_REVIEW"), bearer = token(username = null)).andExpect(status().isOk)
+        call(get("/api/admin/v1/alerts/$id")).andExpect(jsonPath("$.data.alert.reviewer").value(adminId.toString()))
+        // 빈 값은 아이디로 치지 않는다.
+        val other = alert()
+        call(patch("/api/admin/v1/alerts/$other/review"), mapOf("status" to "IN_REVIEW"), bearer = token(username = "  ")).andExpect(status().isOk)
+        call(get("/api/admin/v1/alerts/$other")).andExpect(jsonPath("$.data.alert.reviewer").value(adminId.toString()))
+    }
+
     @Test fun `review closes an alert once with a reason and records who did it`() {
         val id = alert()
         review(id, mapOf("status" to "REVIEWED", "reason" to "  일시적 지연으로 확인  ")).andExpect(status().isOk)
             .andExpect(jsonPath("$.data.alert.alertId").value(id)).andExpect(jsonPath("$.data.alert.reviewStatus").value("REVIEWED"))
             .andExpect(jsonPath("$.data.alert.reason").value("일시적 지연으로 확인")).andExpect(jsonPath("$.data.alert.incidentId").value(null))
         assertEquals(adminId.toString(), column("reviewer_user_id", id))
+        // "누가" 칸에는 토큰의 관리자 아이디가 들어간다. 번호는 따로 남는다.
+        assertEquals("opsadmin01", column("reviewer_ref", id))
         assertNotNull(column("review_completed_at", id))
         // 감지 신호는 그대로다. 확인 처리는 신호를 끄지 않는다.
         assertEquals("FIRING", column("detection_status", id))
@@ -205,7 +218,7 @@ class AlertsTest {
             .andExpect(jsonPath("$.data.counts.unknownSignal").value(1)).andExpect(jsonPath("$.data.counts.oldestUnreviewedAt").exists())
         call(get("/api/admin/v1/alerts/$new")).andExpect(status().isOk).andExpect(jsonPath("$.data.alert.title").value("알림"))
             .andExpect(jsonPath("$.data.alert.environment").value("test")).andExpect(jsonPath("$.data.alert.evidenceSummary").value("확인 필요"))
-            .andExpect(jsonPath("$.data.alert.lastUpdatedAt").exists()).andExpect(jsonPath("$.data.alert.reviewer").value(adminId.toString()))
+            .andExpect(jsonPath("$.data.alert.lastUpdatedAt").exists()).andExpect(jsonPath("$.data.alert.reviewer").value("opsadmin01"))
         call(get("/api/admin/v1/alerts/$old")).andExpect(jsonPath("$.data.alert.reviewer").value(null))
         clean()
         list().andExpect(jsonPath("$.data.counts.total").value(0)).andExpect(jsonPath("$.data.counts.oldestUnreviewedAt").value(null))
@@ -240,7 +253,7 @@ class AlertsTest {
             // 최근 일이 위: 메모 → 알림 연결 → 등록
             .andExpect(jsonPath("$.data.incident.timeline.length()").value(3)).andExpect(jsonPath("$.data.incident.timeline[0].type").value("NOTE"))
             .andExpect(jsonPath("$.data.incident.timeline[0].text").value("원인 확인 시작")).andExpect(jsonPath("$.data.incident.timeline[1].type").value("LINK"))
-            .andExpect(jsonPath("$.data.incident.timeline[2].type").value("STATUS")).andExpect(jsonPath("$.data.incident.timeline[0].author").value(adminId.toString()))
+            .andExpect(jsonPath("$.data.incident.timeline[2].type").value("STATUS")).andExpect(jsonPath("$.data.incident.timeline[0].author").value("opsadmin01"))
         // 안내 현황 4가지를 직접 고른다.
         call(patch("/api/admin/v1/incidents/$incident"), mapOf("userNotice" to mapOf("status" to "UNKNOWN"))).andExpect(status().isOk)
             .andExpect(jsonPath("$.data.incident.noticeStatus").value("UNKNOWN"))

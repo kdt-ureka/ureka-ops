@@ -94,15 +94,15 @@ class AlertsController(private val jdbc: JdbcTemplate, private val incidents: In
     fun review(@PathVariable alertId: String, @RequestBody body: JsonNode, request: HttpServletRequest): DataResponse<AlertReviewData> {
         val id = pathId(alertId)
         val input = IncidentInputs.parseReview(body)
-        val admin = request.getAttribute("ureka.adminUserId") as UUID
+        val admin = request.getAttribute("ureka.admin") as Admin
         val changed = if (input.status == "REVIEWED") jdbc.update(
             """UPDATE ops.alerts SET review_status='REVIEWED',review_note=?,reviewer_user_id=?,reviewer_ref=?,
                 review_started_at=COALESCE(review_started_at,CURRENT_TIMESTAMP),review_completed_at=CURRENT_TIMESTAMP,last_updated_at=CURRENT_TIMESTAMP
-                WHERE alert_id=? AND review_status<>'REVIEWED'""", input.reason, admin, admin.toString(), id,
+                WHERE alert_id=? AND review_status<>'REVIEWED'""", input.reason, admin.id, admin.ref, id,
         ) else jdbc.update(
             """UPDATE ops.alerts SET review_status='IN_REVIEW',review_note=COALESCE(?,review_note),reviewer_user_id=?,reviewer_ref=?,
                 review_started_at=CURRENT_TIMESTAMP,last_updated_at=CURRENT_TIMESTAMP
-                WHERE alert_id=? AND review_status='UNREVIEWED'""", input.reason, admin, admin.toString(), id,
+                WHERE alert_id=? AND review_status='UNREVIEWED'""", input.reason, admin.id, admin.ref, id,
         )
         val alert = read(id) // 없으면 여기서 404
         if (changed == 0) throw ApiProblem(HttpStatus.CONFLICT, "ADMIN_ALERT_REVIEW_INVALID", "처리할 수 없는 상태입니다")
@@ -113,7 +113,7 @@ class AlertsController(private val jdbc: JdbcTemplate, private val incidents: In
     fun link(@PathVariable alertId: String, @RequestBody body: JsonNode, request: HttpServletRequest): DataResponse<AlertLinkData> {
         val id = pathId(alertId)
         val incident = IncidentInputs.parseLink(body)
-        incidents.linkAlert(request.getAttribute("ureka.adminUserId") as UUID, id, incident)
+        incidents.linkAlert(request.getAttribute("ureka.admin") as Admin, id, incident)
         return DataResponse(AlertLinkData(AlertLink(id, incident)), ResponseMeta(requestId(request)))
     }
 

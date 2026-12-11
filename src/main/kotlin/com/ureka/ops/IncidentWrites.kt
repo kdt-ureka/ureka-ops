@@ -78,7 +78,7 @@ class IncidentWritesController(private val service: IncidentWrites) {
             DataResponse(service.addNote(admin(request), pathId(incidentId), IncidentInputs.parseNote(body)), ResponseMeta(requestId(request)))
         )
 
-    private fun admin(request: HttpServletRequest) = request.getAttribute("ureka.adminUserId") as UUID
+    private fun admin(request: HttpServletRequest) = request.getAttribute("ureka.admin") as Admin
     private fun pathId(value: String): UUID = try { IncidentInputs.id(value, "incidentId") } catch (_: ApiProblem) {
         throw ApiProblem(HttpStatus.NOT_FOUND, "COMMON_NOT_FOUND", "찾을 수 없습니다")
     }
@@ -90,20 +90,20 @@ class IncidentWrites(private val jdbc: JdbcTemplate, private val mapper: ObjectM
     private val endpoint = "POST /api/admin/v1/incidents"
 
     @Transactional
-    fun create(admin: UUID, key: UUID, input: IncidentInput): IncidentData {
+    fun create(admin: Admin, key: UUID, input: IncidentInput): IncidentData {
         val keyHash = hash(key.toString())
         // 프로세스가 여러 개여도 같은 관리자·endpoint·키는 순서대로 처리한다.
         jdbc.query("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", RowCallbackHandler { _ -> }, "$admin:$endpoint:$keyHash")
         val requestHash = hash(mapper.writeValueAsString(input))
         val cached = jdbc.query(
             "SELECT request_hash, response_snapshot::text FROM ops.idempotency_keys WHERE admin_user_id=? AND endpoint_key=? AND key_hash=? AND expires_at>CURRENT_TIMESTAMP FOR UPDATE",
-            RowMapper { rs, _ -> rs.getString(1) to rs.getString(2) }, admin, endpoint, keyHash,
+            RowMapper { rs, _ -> rs.getString(1) to rs.getString(2) }, admin.id, endpoint, keyHash,
         ).firstOrNull()
         if (cached != null) {
             if (cached.first != requestHash) throw ApiProblem(HttpStatus.CONFLICT, "COMMON_IDEMPOTENCY_CONFLICT", "같은 요청 키에 다른 내용이 전달되었습니다.")
             return mapper.readValue(cached.second, IncidentData::class.java)
         }
-        jdbc.update("DELETE FROM ops.idempotency_keys WHERE admin_user_id=? AND endpoint_key=? AND key_hash=? AND expires_at<=CURRENT_TIMESTAMP", admin, endpoint, keyHash)
+        jdbc.update("DELETE FROM ops.idempotency_keys WHERE admin_user_id=? AND endpoint_key=? AND key_hash=? AND expires_at<=CURRENT_TIMESTAMP", admin.id, endpoint, keyHash)
         // 정렬된 알림 ID 순서로 잠가 여러 요청의 연결 경합에서도 한 장애에만 연결한다.
         for (alert in input.alertIds) {
             val linked = jdbc.query("SELECT incident_id FROM ops.alerts WHERE alert_id=? FOR UPDATE", RowMapper { rs, _ -> rs.getObject(1, UUID::class.java) }, alert)
@@ -127,7 +127,7 @@ class IncidentWrites(private val jdbc: JdbcTemplate, private val mapper: ObjectM
             """INSERT INTO ops.idempotency_keys
                 (idempotency_id,admin_user_id,endpoint_key,key_hash,request_hash,status,result_ref,http_status,response_snapshot,expires_at)
                 VALUES (?,?,?,?,?,'COMPLETED',?::jsonb,201,?::jsonb,CURRENT_TIMESTAMP+INTERVAL '24 hours')""",
-            UUID.randomUUID(), admin, endpoint, keyHash, requestHash,
+            UUID.randomUUID(), admin.id, endpoint, keyHash, requestHash,
             mapper.writeValueAsString(mapOf("incident_id" to id.toString())), mapper.writeValueAsString(result),
         )
         return result
@@ -137,7 +137,7 @@ class IncidentWrites(private val jdbc: JdbcTemplate, private val mapper: ObjectM
     fun detail(id: UUID): IncidentData = read(id)
 
     @Transactional
-    fun edit(admin: UUID, id: UUID, input: IncidentInput): IncidentData {
+    fun edit(admin: Admin, id: UUID, input: IncidentInput): IncidentData {
         val row = jdbc.query("SELECT status,notice_status FROM ops.incidents WHERE incident_id=? FOR UPDATE", RowMapper { rs, _ -> rs.getString(1) to rs.getString(2) }, id).firstOrNull() ?: missing()
         if (row.first == "RECOVERED") throw ApiProblem(HttpStatus.CONFLICT, "ADMIN_INCIDENT_CLOSED", "종료된 장애입니다")
         val sets = mutableListOf<String>()
@@ -162,7 +162,7 @@ class IncidentWrites(private val jdbc: JdbcTemplate, private val mapper: ObjectM
 
     /** API-OPS-010. 확인 중 ↔ 대응 중만 오간다. 같은 상태를 다시 보내면 상태 이력은 남기지 않는다. */
     @Transactional
-    fun changeStatus(admin: UUID, id: UUID, input: StatusInput): IncidentProgressData {
+    fun changeStatus(admin: Admin, id: UUID, input: StatusInput): IncidentProgressData {
         val current = lockOpen(id).first
         if (current != input.status) {
             jdbc.update("UPDATE ops.incidents SET status=?,updated_at=CURRENT_TIMESTAMP WHERE incident_id=?", input.status, id)
@@ -177,13 +177,13 @@ class IncidentWrites(private val jdbc: JdbcTemplate, private val mapper: ObjectM
      * 안내 현황(noticeStatus)을 같이 보내면 그 값으로 적는다. 안 보내면, 종료 뒤에는 수정(009)이 막히므로 켜 둔 공지를 같이 끝낸다.
      */
     @Transactional
-    fun recover(admin: UUID, id: UUID, input: RecoveryInput): IncidentRecoveryData {
+    fun recover(admin: Admin, id: UUID, input: RecoveryInput): IncidentRecoveryData {
         val (current, notice) = lockOpen(id)
         jdbc.update(
             """UPDATE ops.incidents SET status='RECOVERED',recovered_at=?,recovery_note=?,confirmed_by_user_id=?,confirmed_by_ref=?,
                 closed_recorded_at=CURRENT_TIMESTAMP,retain_until=CURRENT_TIMESTAMP+INTERVAL '1 year',
                 notice_status=COALESCE(?,CASE WHEN notice_status='ACTIVE' THEN 'ENDED' ELSE notice_status END),updated_at=CURRENT_TIMESTAMP
-                WHERE incident_id=?""", stamp(input.recoveredAt), input.note, admin, admin.toString(), input.noticeStatus, id,
+                WHERE incident_id=?""", stamp(input.recoveredAt), input.note, admin.id, admin.ref, input.noticeStatus, id,
         )
         timeline(id, admin, "STATUS", "복구 확인", mapOf(
             "from" to current, "to" to "RECOVERED", "recoveredAt" to input.recoveredAt.toString(), "noticeEnded" to (notice == "ACTIVE"), "noticeStatus" to (input.noticeStatus ?: if (notice == "ACTIVE") "ENDED" else notice),
@@ -194,7 +194,7 @@ class IncidentWrites(private val jdbc: JdbcTemplate, private val mapper: ObjectM
 
     /** API-OPS-012. 종료한 장애에도 메모는 남길 수 있다. 그때는 보관 기한을 새 메모 기준 1년 뒤로 늘린다. */
     @Transactional
-    fun addNote(admin: UUID, id: UUID, text: String): NoteData {
+    fun addNote(admin: Admin, id: UUID, text: String): NoteData {
         val status = jdbc.query("SELECT status FROM ops.incidents WHERE incident_id=? FOR UPDATE", RowMapper { rs, _ -> rs.getString(1) }, id).firstOrNull() ?: missing()
         val note = timeline(id, admin, "NOTE", text, emptyMap<String, Any>())
         if (status == "RECOVERED")
@@ -204,7 +204,7 @@ class IncidentWrites(private val jdbc: JdbcTemplate, private val mapper: ObjectM
 
     /** API-OPS-004. 알림 하나는 장애 하나에만 붙는다. 같은 연결을 다시 보내면 그대로 성공한다. 잠금 순서는 등록과 같이 알림 → 장애. */
     @Transactional
-    fun linkAlert(admin: UUID, alert: UUID, id: UUID) {
+    fun linkAlert(admin: Admin, alert: UUID, id: UUID) {
         val linked = jdbc.query("SELECT incident_id FROM ops.alerts WHERE alert_id=? FOR UPDATE", RowMapper { rs, _ -> rs.getObject(1, UUID::class.java) }, alert)
         if (linked.isEmpty()) missing()
         lockOpen(id)
@@ -263,12 +263,12 @@ class IncidentWrites(private val jdbc: JdbcTemplate, private val mapper: ObjectM
         features.forEach { jdbc.update("INSERT INTO ops.incident_features (incident_id,feature) VALUES (?,?)", id, it) }
     }
 
-    private fun timeline(id: UUID, admin: UUID, type: String, text: String, details: Any): IncidentNote {
+    private fun timeline(id: UUID, admin: Admin, type: String, text: String, details: Any): IncidentNote {
         val entry = UUID.randomUUID()
         // 한 요청에서 상태 이력과 메모를 같이 남겨도 순서가 지켜지도록 트랜잭션 시작 시각 대신 실제 시각을 쓴다.
         val createdAt = jdbc.queryForObject(
             "INSERT INTO ops.incident_timeline (entry_id,incident_id,type,author_user_id,author_ref,text,details,created_at) VALUES (?,?,?,?,?,?,?::jsonb,clock_timestamp()) RETURNING created_at",
-            Timestamp::class.java, entry, id, type, admin, admin.toString(), text, mapper.writeValueAsString(details),
+            Timestamp::class.java, entry, id, type, admin.id, admin.ref, text, mapper.writeValueAsString(details),
         )!!
         return IncidentNote(entry, text, createdAt.toInstant())
     }
