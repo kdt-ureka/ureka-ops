@@ -84,7 +84,8 @@ class IncidentProgressTest {
     )["data"]["incident"]
     private fun count(type: String) = jdbc.queryForObject("SELECT count(*) FROM ops.incident_timeline WHERE type=?", Int::class.java, type)
     private fun column(name: String, id: String) = jdbc.queryForObject("SELECT $name::text FROM ops.incidents WHERE incident_id=?::uuid", String::class.java, id)
-    private val recovery get() = mapOf("recoveredAt" to Instant.now().minusSeconds(60).toString(), "note" to "채팅 응답이 정상인 것을 확인")
+    // DB는 100만분의 1초까지만 담는다. 리눅스 시계는 그보다 잘게 주므로 보낸 값과 받은 값을 비교하려면 잘라서 보낸다.
+    private val recovery get() = mapOf("recoveredAt" to Instant.now().minusSeconds(60).truncatedTo(java.time.temporal.ChronoUnit.MICROS).toString(), "note" to "채팅 응답이 정상인 것을 확인")
 
     @Test fun `status moves between checking and responding and an optional note is kept as a memo`() {
         val id = create()
